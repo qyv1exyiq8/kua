@@ -1,14 +1,14 @@
 name: Sync Docker images to Docker Hub
 
-# 把上游镜像同步到自己的 Docker Hub，供内网/爱快等直连不通的环境拉取。
+# 把上游镜像同步到自己的 Docker Hub，供直连不通的环境（内网、爱快等）拉取。
 #
 #   1) open-box   ← GitHub Release 里的 amd64 镜像包（原有逻辑，未改动）
 #   2) agent2api  ← docker.io/aimodcc/agent2api
 #   3) magpie     ← ghcr.io/yetone/magpie
 #
 # 2)/3) 走 buildx imagetools 做 registry→registry 的清单复制：
-#   · 不落地层 tar，直接在两边的 registry 之间搬 blob
-#   · amd64 / arm64 两个架构都保留，digest 与上游一致
+#   · 不落地层 tar，blob 直接在两个 registry 之间搬
+#   · amd64 / arm64 两个架构都保留，子清单 digest 与上游一致
 #   · 不需要 checkout 源码，也不需要本地 docker load
 #
 # 保留策略：每个仓库只留最新 10 个版本标签（latest 始终保留，不计入名额）。
@@ -32,7 +32,7 @@ on:
           - agent2api
           - magpie
       version:
-        description: 指定版本号，留空则取上游最新正式版（例：3.6.1 / 0.1.5106 / v0.1.369）
+        description: 指定版本号，留空则取上游最新正式版（例：3.6.1 / 0.1.5108 / v0.1.369）
         required: false
         type: string
       force:
@@ -49,20 +49,46 @@ concurrency:
   cancel-in-progress: false
 
 # 非敏感配置走 Actions Variables，敏感令牌走 Secrets。
-#   Variables（可选）：DOCKERHUB_NAMESPACE、DOCKERHUB_USERNAME、DOCKER_REPO
+#   Variables（可选）：DOCKERHUB_NAMESPACE、DOCKERHUB_USERNAME、DOCKERHUB_IMAGE、DOCKER_REPO
 #   Secrets（必需）：DOCKERHUB_TOKEN
-#   Secrets（可选）：GHCR_TOKEN —— 拉 ghcr.io 公共包一般匿名就够；触发限流时再配
-env:
-  KEEP: "10"
-  NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'kkxdv' }}
+#   Secrets（可选）：GHCR_TOKEN —— 拉 ghcr.io 公共包匿名就够；触发限流时再配
 
 jobs:
+  # 动态生成矩阵：job 级 if 读不到 matrix 上下文，所以筛选必须在这里做
+  plan:
+    name: 规划同步目标
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+      count: ${{ steps.gen.outputs.count }}
+      openbox: ${{ steps.gen.outputs.openbox }}
+    steps:
+      - name: 生成矩阵
+        id: gen
+        env:
+          ONLY: ${{ inputs.only || 'all' }}
+        run: |
+          set -euo pipefail
+          a2a='{"name":"agent2api","registry":"docker.io","source":"aimodcc/agent2api","dest":"agent2api"}'
+          mg='{"name":"magpie","registry":"ghcr.io","source":"yetone/magpie","dest":"magpie"}'
+          case "$ONLY" in
+            agent2api) m="[$a2a]";      ob=false; n=1 ;;
+            magpie)    m="[$mg]";       ob=false; n=1 ;;
+            open-box)  m="[]";          ob=true;  n=0 ;;
+            *)         m="[$a2a,$mg]";  ob=true;  n=2 ;;
+          esac
+          echo "matrix={\"include\":$m}" >> "$GITHUB_OUTPUT"
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          echo "openbox=$ob" >> "$GITHUB_OUTPUT"
+          echo "同步目标：$ONLY（registry 任务 $n 个，open-box=$ob）"
+
   # ─────────────────────────────────────────────────────────────
   # 1) open-box：从 GitHub Release 的 amd64 镜像包同步（原有逻辑）
   # ─────────────────────────────────────────────────────────────
   sync-openbox:
     name: 同步 open-box（amd64 镜像包）
-    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == 'open-box'
+    needs: plan
+    if: needs.plan.outputs.openbox == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -170,6 +196,7 @@ jobs:
         env:
           USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME || 'kkxdv' }}
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN || vars.DOCKERHUB_TOKEN }}
+          KEEP: "10"
         run: |
           set -euo pipefail
           if [ -z "$TOKEN" ]; then
@@ -239,21 +266,13 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   sync-registry:
     name: 同步 ${{ matrix.name }}
-    if: github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == matrix.name
+    needs: plan
+    if: needs.plan.outputs.count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: agent2api
-            registry: docker.io
-            source: aimodcc/agent2api
-            dest: agent2api
-          - name: magpie
-            registry: ghcr.io
-            source: yetone/magpie
-            dest: magpie
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - name: 登录 Docker Hub
         uses: docker/login-action@v3
@@ -266,10 +285,11 @@ jobs:
         if: matrix.registry == 'ghcr.io'
         env:
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
           if [ -n "$GHCR_TOKEN" ]; then
-            echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
           else
             echo "未配置 GHCR_TOKEN，按匿名读取处理"
           fi
@@ -292,7 +312,7 @@ jobs:
                 while [ -n "$url" ]; do
                   curl -fsSL -D /tmp/hdr -H "Authorization: Bearer ${tok}" "$url" -o /tmp/page.json
                   jq -r '.tags[]?' /tmp/page.json >> /tmp/tags.txt
-                  # GHCR 的 tags/list 走 Link 头分页；只取 <...> 里的路径，自己拼回 host
+                  # GHCR 的 tags/list 用 Link 头分页；取 <...> 里的路径再拼回 host
                   link=$(tr -d '\r' < /tmp/hdr | sed -n 's/^[Ll]ink: *<\([^>]*\)>.*/\1/p' | head -n1)
                   if [ -n "$link" ]; then url="https://ghcr.io${link}"; else url=""; fi
                 done
@@ -310,7 +330,7 @@ jobs:
                 done
                 ;;
             esac
-            # 只要严格的三段式正式版号，beta/rc/daily/stable/edge/0.1 这类别名全部排除
+            # 只要严格的三段式正式版号：beta / rc / daily / stable / edge / 0.1 这类别名全部排除
             ver=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' /tmp/tags.txt | sort -V | tail -n1 || true)
           fi
           ver="${ver#v}"
@@ -324,11 +344,13 @@ jobs:
       - name: 检查是否需要同步
         id: check
         env:
-          DEST: ${{ env.NAMESPACE }}/${{ matrix.dest }}
+          NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'kkxdv' }}
+          DESTNAME: ${{ matrix.dest }}
           VER: ${{ steps.target.outputs.version }}
           FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
+          DEST="${NAMESPACE}/${DESTNAME}"
           if [ "$FORCE" = "true" ]; then
             echo "needed=true" >> "$GITHUB_OUTPUT"
             echo "force 已开启，强制同步 $VER"
@@ -344,11 +366,15 @@ jobs:
       - name: 复制镜像（保留全部架构）
         if: steps.check.outputs.needed == 'true'
         env:
-          SRC: ${{ matrix.registry }}/${{ matrix.source }}
-          DEST: ${{ env.NAMESPACE }}/${{ matrix.dest }}
+          NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'kkxdv' }}
+          REGISTRY: ${{ matrix.registry }}
+          SOURCE: ${{ matrix.source }}
+          DESTNAME: ${{ matrix.dest }}
           VER: ${{ steps.target.outputs.version }}
         run: |
           set -euo pipefail
+          SRC="${REGISTRY}/${SOURCE}"
+          DEST="${NAMESPACE}/${DESTNAME}"
           echo "== 上游清单 =="
           docker buildx imagetools inspect "${SRC}:${VER}" || true
           echo
@@ -363,11 +389,14 @@ jobs:
 
       - name: 清理旧版本（只保留最新 10 个）
         env:
-          IMAGE: ${{ env.NAMESPACE }}/${{ matrix.dest }}
+          NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'kkxdv' }}
+          DESTNAME: ${{ matrix.dest }}
           USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME || 'kkxdv' }}
           TOKEN: ${{ secrets.DOCKERHUB_TOKEN || vars.DOCKERHUB_TOKEN }}
+          KEEP: "10"
         run: |
           set -euo pipefail
+          IMAGE="${NAMESPACE}/${DESTNAME}"
           if [ -z "$TOKEN" ]; then
             echo "缺少 DOCKERHUB_TOKEN，跳过清理" >&2
             exit 1
@@ -418,17 +447,20 @@ jobs:
       - name: 输出同步结果
         if: steps.check.outputs.needed == 'true'
         env:
-          DEST: ${{ env.NAMESPACE }}/${{ matrix.dest }}
+          NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'kkxdv' }}
+          REGISTRY: ${{ matrix.registry }}
+          SOURCE: ${{ matrix.source }}
+          DESTNAME: ${{ matrix.dest }}
           VER: ${{ steps.target.outputs.version }}
-          SRC: ${{ matrix.registry }}/${{ matrix.source }}
         run: |
           set -euo pipefail
-          digest=$(docker buildx imagetools inspect "${DEST}:${VER}" --format '{{json .Manifest}}' \
-            | jq -r '.digest')
+          DEST="${NAMESPACE}/${DESTNAME}"
+          digest=$(docker buildx imagetools inspect "${DEST}:${VER}" \
+            --format '{{json .Manifest}}' | jq -r '.digest')
           {
-            echo "### ${DEST##*/} 同步完成"
+            echo "### ${DESTNAME} 同步完成"
             echo ""
-            echo "- 上游：\`${SRC}:${VER}\`"
+            echo "- 上游：\`${REGISTRY}/${SOURCE}:${VER}\`"
             echo "- 镜像：\`${DEST}:${VER}\`"
             echo "- latest：\`${DEST}:latest\`"
             echo "- digest：\`${digest}\`"
