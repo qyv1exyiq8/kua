@@ -45,7 +45,7 @@ env:
     https://github.com/sekzhao/Open-Box|main
     https://github.com/yetone/magpie|main
     https://github.com/aimod-cc/Agent2API|main
-
+    https://github.com/ZXEB/dsh-purge|master
 
 
 jobs:
