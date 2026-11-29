@@ -45,6 +45,8 @@ env:
   REPO: ${{ vars.DOCKER_REPO || 'liandu2024/Open-Box' }}
   MAGPIE_REPO: ${{ vars.MAGPIE_REPO || 'yetone/magpie' }}
   AGENT2API_REPO: ${{ vars.AGENT2API_REPO || 'qyv1exyiq8/Agent2API' }}
+  MAGPIE_IMAGE: ${{ vars.MAGPIE_IMAGE || 'kkxdv/magpie' }}
+  AGENT2API_IMAGE: ${{ vars.AGENT2API_IMAGE || 'kkxdv/agent2api-server' }}
 
 jobs:
   sync:
