@@ -21,6 +21,14 @@ on:
         required: false
         default: false
         type: boolean
+      magpie_version:
+        description: 指定 magpie 版本号，留空则取最新 Release
+        required: false
+        type: string
+      agent2api_version:
+        description: 指定 Agent2API 版本号，留空则取最新 Release
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -30,11 +38,13 @@ concurrency:
   cancel-in-progress: false
 
 # 非敏感配置走 Actions Variables，敏感令牌走 Secrets。
-#   Variables（可选）：DOCKERHUB_IMAGE、DOCKERHUB_USERNAME、DOCKER_REPO
+#   Variables（可选）：DOCKERHUB_IMAGE、DOCKERHUB_USERNAME、DOCKER_REPO、MAGPIE_REPO、AGENT2API_REPO
 #   Secrets（必需）：DOCKERHUB_TOKEN
 env:
   IMAGE: ${{ vars.DOCKERHUB_IMAGE || 'kkxdv/open-box' }}
   REPO: ${{ vars.DOCKER_REPO || 'liandu2024/Open-Box' }}
+  MAGPIE_REPO: ${{ vars.MAGPIE_REPO || 'yetone/magpie' }}
+  AGENT2API_REPO: ${{ vars.AGENT2API_REPO || 'qyv1exyiq8/Agent2API' }}
 
 jobs:
   sync:
@@ -168,7 +178,7 @@ jobs:
             page=$((page + 1))
           done
 
-          # 按更新时间倒序，latest 不计入保留名额
+          # 按更新时间倒序，latest 不计入保留名单
           sorted=$(mktemp)
           sort -t$'\t' -k2,2r "$all" | awk -F'\t' '$1 != "latest"' > "$sorted"
           total=$(wc -l < "$sorted")
@@ -212,3 +222,351 @@ jobs:
             echo "- digest：\`${digest}\`"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "同步完成：${IMAGE}:${ver} (linux/amd64) ${digest}"
+
+  # Magpie 项目同步 job
+  sync-magpie:
+    name: 同步 magpie 镜像
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 登录 Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME || 'kkxdv' }}
+          password: ${{ secrets.DOCKERHUB_TOKEN || vars.DOCKERHUB_TOKEN }}
+
+      - name: 解析目标版本
+        id: target
+        run: |
+          set -euo pipefail
+          ver="${{ inputs.magpie_version }}"
+          if [ -z "$ver" ]; then
+            ver=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${MAGPIE_REPO}/releases/latest" | jq -r '.tag_name')
+          fi
+          ver="${ver#v}"
+          if [ -z "$ver" ] || [ "$ver" = "null" ]; then
+            echo "没有找到可用的 Release 版本" >&2
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "目标版本：$ver"
+
+      - name: 检查是否需要同步
+        id: check
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "force 已开启，强制同步 $ver"
+            exit 0
+          fi
+          if docker manifest inspect "${MAGPIE_IMAGE}:${ver}" >/dev/null 2>&1; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "${MAGPIE_IMAGE}:${ver} 已存在，跳过同步"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 查找 Release 里的 amd64 镜像包
+        id: asset
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          # magpie Release 资产名称约定：magpie-docker-<ver>-linux-x64.tar.gz
+          name="magpie-docker-${ver}-linux-x64.tar.gz"
+          url=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${MAGPIE_REPO}/releases/tags/v${ver}" \
+            | jq -r --arg n "$name" '.assets[] | select(.name == $n) | .browser_download_url')
+          if [ -z "$url" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "Release v${ver} 不含 $name，跳过本次同步"
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "url=$url" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 下载并校验镜像包
+        if: steps.check.outputs.needed == 'true' && steps.asset.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          asset="magpie-docker-${ver}-linux-x64.tar.gz"
+          curl -fsSL --retry 3 -o "$asset" "${{ steps.asset.outputs.url }}"
+          curl -fsSL --retry 3 -o "$asset.sha256" \
+            "https://github.com/${MAGPIE_REPO}/releases/download/v${ver}/${asset}.sha256"
+          sha256sum -c "$asset.sha256"
+
+      - name: 载入镜像并推送
+        if: steps.check.outputs.needed == 'true' && steps.asset.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          asset="magpie-docker-${ver}-linux-x64.tar.gz"
+          docker load -i "$asset"
+          # magpie build 输出二进制名为 magpie
+          src=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^magpie:' | head -n 1)
+          if [ -z "$src" ]; then
+            echo "镜像载入后没有找到 magpie 标签" >&2
+            exit 1
+          fi
+          if [ "$src" != "magpie:${ver}" ]; then
+            echo "镜像标签 $src 与 Release 版本 $ver 不一致" >&2
+            exit 1
+          fi
+          docker tag "$src" "${MAGPIE_IMAGE}:${ver}"
+          docker push "${MAGPIE_IMAGE}:${ver}"
+          docker tag "$src" "${MAGPIE_IMAGE}:latest"
+          docker push "${MAGPIE_IMAGE}:latest"
+
+      - name: 清理旧版本（只保留最新 10 个）
+        run: |
+          set -euo pipefail
+          KEEP=10
+          USERNAME="${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME || 'kkxdv' }}"
+          TOKEN="${{ secrets.DOCKERHUB_TOKEN || vars.DOCKERHUB_TOKEN }}"
+          if [ -z "$TOKEN" ]; then
+            echo "缺少 DOCKERHUB_TOKEN，跳过清理" >&2
+            exit 1
+          fi
+
+          JWT=$(curl -fsSL --retry 3 -X POST \
+            -H "Content-Type: application/json" \
+            -d "{\"username\":\"${USERNAME}\",\"password\":\"${TOKEN}\"}" \
+            "https://hub.docker.com/v2/users/login/" | jq -r '.token')
+          if [ -z "$JWT" ] || [ "$JWT" = "null" ]; then
+            echo "Docker Hub 登录失败，跳过清理" >&2
+            exit 1
+          fi
+
+          all=$(mktemp)
+          page=1
+          while true; do
+            curl -fsSL --retry 3 -H "Authorization: JWT ${JWT}" \
+              "https://hub.docker.com/v2/repositories/${MAGPIE_IMAGE}/tags/?page_size=100&page=${page}" \
+              > /tmp/dh_tags_page.json
+            jq -r '.results[] | [.name, .last_updated] | @tsv' /tmp/dh_tags_page.json >> "$all"
+            next=$(jq -r '.next // empty' /tmp/dh_tags_page.json)
+            if [ -z "$next" ]; then
+              break
+            fi
+            page=$((page + 1))
+          done
+
+          sorted=$(mktemp)
+          sort -t$'\t' -k2,2r "$all" | awk -F'\t' '$1 != "latest"' > "$sorted"
+          total=$(wc -l < "$sorted")
+          echo "版本标签共 ${total} 个，保留最新 ${KEEP} 个，latest 始终保留"
+
+          tail -n "+$((KEEP + 1))" "$sorted" | cut -f1 > /tmp/dh_tags_del.txt
+          deleted=0
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            echo "删除旧版本标签：${tag}"
+            if curl -fsSL --retry 3 -X DELETE \
+              -H "Authorization: JWT ${JWT}" \
+              "https://hub.docker.com/v2/repositories/${MAGPIE_IMAGE}/tags/${tag}/"; then
+              deleted=$((deleted + 1))
+            else
+              echo "删除 ${tag} 失败（可能已被删除），继续" >&2
+            fi
+          done < /tmp/dh_tags_del.txt
+
+          echo "清理完成：已删除 ${deleted} 个旧版本标签"
+          {
+            echo ""
+            echo "- 保留策略：最新 ${KEEP} 个版本 + latest"
+            echo "- 本次清理删除：${deleted} 个旧版本标签"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 输出同步结果
+        if: steps.check.outputs.needed == 'true' && steps.asset.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          digest=$(docker manifest inspect --verbose "${MAGPIE_IMAGE}:${ver}" \
+            | jq -r '.[].Descriptor.digest' | head -n 1)
+          {
+            echo "### Docker Hub 同步完成"
+            echo ""
+            echo "- 镜像：\`${MAGPIE_IMAGE}:${ver}\`"
+            echo "- latest：\`${MAGPIE_IMAGE}:latest\`"
+            echo "- 架构：linux/amd64"
+            echo "- digest：\`${digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "同步完成：${MAGPIE_IMAGE}:${ver} (linux/amd64) ${digest}"
+
+  # Agent2API 项目同步 job
+  sync-agent2api:
+    name: 同步 Agent2API 镜像
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 登录 Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME || 'kkxdv' }}
+          password: ${{ secrets.DOCKERHUB_TOKEN || vars.DOCKERHUB_TOKEN }}
+
+      - name: 解析目标版本
+        id: target
+        run: |
+          set -euo pipefail
+          ver="${{ inputs.agent2api_version }}"
+          if [ -z "$ver" ]; then
+            ver=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${AGENT2API_REPO}/releases/latest" | jq -r '.tag_name')
+          fi
+          ver="${ver#v}"
+          if [ -z "$ver" ] || [ "$ver" = "null" ]; then
+            echo "没有找到可用的 Release 版本" >&2
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "目标版本：$ver"
+
+      - name: 检查是否需要同步
+        id: check
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "force 已开启，强制同步 $ver"
+            exit 0
+          fi
+          if docker manifest inspect "${AGENT2API_IMAGE}:${ver}" >/dev/null 2>&1; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "${AGENT2API_IMAGE}:${ver} 已存在，跳过同步"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 查找 Release 里的 amd64 镜像包
+        id: asset
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          # Agent2API Release 资产名称约定：agent2api-docker-<ver>-linux-x64.tar.gz
+          name="agent2api-docker-${ver}-linux-x64.tar.gz"
+          url=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${AGENT2API_REPO}/releases/tags/v${ver}" \
+            | jq -r --arg n "$name" '.assets[] | select(.name == $n) | .browser_download_url')
+          if [ -z "$url" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "Release v${ver} 不含 $name，跳过本次同步"
+          else
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            echo "url=$url" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 下载并校验镜像包
+        if: steps.check.outputs.needed == 'true' && steps.asset.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          asset="agent2api-docker-${ver}-linux-x64.tar.gz"
+          curl -fsSL --retry 3 -o "$asset" "${{ steps.asset.outputs.url }}"
+          curl -fsSL --retry 3 -o "$asset.sha256" \
+            "https://github.com/${AGENT2API_REPO}/releases/download/v${ver}/${asset}.sha256"
+          sha256sum -c "$asset.sha256"
+
+      - name: 载入镜像并推送
+        if: steps.check.outputs.needed == 'true' && steps.asset.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          asset="agent2api-docker-${ver}-linux-x64.tar.gz"
+          docker load -i "$asset"
+          # Agent2API build 输出二进制名为 agent2api-server
+          src=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^agent2api-server:' | head -n 1)
+          if [ -z "$src" ]; then
+            echo "镜像载入后没有找到 agent2api-server 标签" >&2
+            exit 1
+          fi
+          if [ "$src" != "agent2api-server:${ver}" ]; then
+            echo "镜像标签 $src 与 Release 版本 $ver 不一致" >&2
+            exit 1
+          fi
+          docker tag "$src" "${AGENT2API_IMAGE}:${ver}"
+          docker push "${AGENT2API_IMAGE}:${ver}"
+          docker tag "$src" "${AGENT2API_IMAGE}:latest"
+          docker push "${AGENT2API_IMAGE}:latest"
+
+      - name: 清理旧版本（只保留最新 10 个）
+        run: |
+          set -euo pipefail
+          KEEP=10
+          USERNAME="${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME || 'kkxdv' }}"
+          TOKEN="${{ secrets.DOCKERHUB_TOKEN || vars.DOCKERHUB_TOKEN }}"
+          if [ -z "$TOKEN" ]; then
+            echo "缺少 DOCKERHUB_TOKEN，跳过清理" >&2
+            exit 1
+          fi
+
+          JWT=$(curl -fsSL --retry 3 -X POST \
+            -H "Content-Type: application/json" \
+            -d "{\"username\":\"${USERNAME}\",\"password\":\"${TOKEN}\"}" \
+            "https://hub.docker.com/v2/users/login/" | jq -r '.token')
+          if [ -z "$JWT" ] || [ "$JWT" = "null" ]; then
+            echo "Docker Hub 登录失败，跳过清理" >&2
+            exit 1
+          fi
+
+          all=$(mktemp)
+          page=1
+          while true; do
+            curl -fsSL --retry 3 -H "Authorization: JWT ${JWT}" \
+              "https://hub.docker.com/v2/repositories/${AGENT2API_IMAGE}/tags/?page_size=100&page=${page}" \
+              > /tmp/dh_tags_page.json
+            jq -r '.results[] | [.name, .last_updated] | @tsv' /tmp/dh_tags_page.json >> "$all"
+            next=$(jq -r '.next // empty' /tmp/dh_tags_page.json)
+            if [ -z "$next" ]; then
+              break
+            fi
+            page=$((page + 1))
+          done
+
+          sorted=$(mktemp)
+          sort -t$'\t' -k2,2r "$all" | awk -F'\t' '$1 != "latest"' > "$sorted"
+          total=$(wc -l < "$sorted")
+          echo "版本标签共 ${total} 个，保留最新 ${KEEP} 个，latest 始终保留"
+
+          tail -n "+$((KEEP + 1))" "$sorted" | cut -f1 > /tmp/dh_tags_del.txt
+          deleted=0
+          while IFS= read -r tag; do
+            [ -z "$tag" ] && continue
+            echo "删除旧版本标签：${tag}"
+            if curl -fsSL --retry 3 -X DELETE \
+              -H "Authorization: JWT ${JWT}" \
+              "https://hub.docker.com/v2/repositories/${AGENT2API_IMAGE}/tags/${tag}/"; then
+              deleted=$((deleted + 1))
+            else
+              echo "删除 ${tag} 失败（可能已被删除），继续" >&2
+            fi
+          done < /tmp/dh_tags_del.txt
+
+          echo "清理完成：已删除 ${deleted} 个旧版本标签"
+          {
+            echo ""
+            echo "- 保留策略：最新 ${KEEP} 个版本 + latest"
+            echo "- 本次清理删除：${deleted} 个旧版本标签"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 输出同步结果
+        if: steps.check.outputs.needed == 'true' && steps.asset.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          ver="${{ steps.target.outputs.version }}"
+          digest=$(docker manifest inspect --verbose "${AGENT2API_IMAGE}:${ver}" \
+            | jq -r '.[].Descriptor.digest' | head -n 1)
+          {
+            echo "### Docker Hub 同步完成"
+            echo ""
+            echo "- 镜像：\`${AGENT2API_IMAGE}:${ver}\`"
+            echo "- latest：\`${AGENT2API_IMAGE}:latest\`"
+            echo "- 架构：linux/amd64"
+            echo "- digest：\`${digest}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "同步完成：${AGENT2API_IMAGE}:${ver} (linux/amd64) ${digest}"
