@@ -198,6 +198,9 @@ type Request struct {
 	// askedTTL is the longest TTL the request's own cache marks ask for
 	// (askedCacheTTL), "" for one that marks nothing or came in another API
 	askedTTL string
+	// bareTTL: askedTTL is five minutes only by marks that name no ttl
+	// (bareMarksNoPick)
+	bareTTL bool
 	// pickedTTL is the cache lifetime the user of the computer the
 	// request's Claude Code runs on picked, "default" for none, "" when
 	// unknown (claudeTTLOf)
@@ -431,6 +434,11 @@ type Request struct {
 	// (AI Studio's, or a proxy in front of it on this machine or the LAN),
 	// which gives the model's thoughts only when asked in thinking_config.
 	GeminiCompat bool
+	// googleRefused is a Gemini-looking Chat route (geminiCompat) whose
+	// backend said it takes no google field (googleFieldsRefused: Poe
+	// behind OmniRoute, #7821): its tool calls go without
+	// extra_content.google (#7935).
+	googleRefused bool
 	// OffLevel is the level such an API is asked to think at when the
 	// client turned reasoning off: Gemini 3 can't stop thinking, and thinks
 	// least at minimal, or at its lowest level where it has no minimal or

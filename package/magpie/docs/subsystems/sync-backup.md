@@ -30,7 +30,13 @@ clone a working tree or synchronize arbitrary files.
   `PreviewWith`), runs the one previewed (`SyncPreviewed`) and undoes the
   last sync that brought parts in (`UndoSync`).
 - [`usage.go`](../../internal/davsync/usage.go) shares separately sealed usage
-  and quota files through a remote's `files` interface.
+  and quota files through a remote's `files` interface. Each computer keeps
+  its last `usage.SharedDays` (90) days on the server and removes the day
+  past them. The others keep a day they brought in after its owner removed
+  it, so Usage's All never loses another computer's oldest days (maoye_eth
+  on X). Only a day inside the window, two days of room left for the
+  owner's time zone, goes here when the server no longer lists it
+  (`TestOtherComputersDaysPastTheWindowStay`).
 - [`restore.go`](../../internal/davsync/restore.go) replaces local parts from
   the remote bundle, first keeping the local setup for Undo.
 - [`backup.go`](../../internal/gui/backup.go), the Settings form in
@@ -49,7 +55,9 @@ network (`LAN`) and the addresses let in to it (`AllowIPs`), the private
 hosts magpie may download from (`FetchPrivate`), the Dock, gateway
 mode, keeping awake, lightweight windows, WSL lookups, account discovery, when
 allowances are read, recording gateway conversations, the Mac terminal a
-session resumes in (`SessionTerminal`) and what the menu bar shows. Launch at
+session resumes in (`SessionTerminal`), what the menu bar shows and a
+container's update webhook (`UpdateHook` and its token, which `Collect`
+leaves out of every bundle, its keys or not). Launch at
 login is the system's own setting (`internal/autostart`) and the listen
 address is `MAGPIE_ADDR`, so neither is in a bundle.
 
