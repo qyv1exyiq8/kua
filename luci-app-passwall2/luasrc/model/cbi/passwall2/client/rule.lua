@@ -20,7 +20,7 @@ o:value("https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/downloa
 o:value("https://github.com/runetfreedom/russia-v2ray-rules-dat/releases/latest/download/geosite.dat", translate("runetfreedom/geosite (RU)"))
 o.default = o.keylist[1]
 
-o = s:option(ListValue, "gh_proxy_url", translate("GitHub Proxy"))
+o = s:option(Value, "gh_proxy_url", translate("GitHub Proxy"))
 o.default = ""
 o:value("", translate("Close(Not use)"))
 o:value("https://gh-proxy.org/", "gh-proxy.org")
