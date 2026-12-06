@@ -242,6 +242,7 @@ pub struct ServerState {
     db: Option<Db>,
     pub(crate) panel_events_stop: tokio_util::sync::CancellationToken,
     advertisements: core::advertisements::AdvertisementCache,
+    docs: core::docs::DocsCache,
     /// 启动时发现「还有旧 JSON/JSONL 文件没搬进库」。
     ///
     /// ── 为什么是 `Arc<AtomicBool>` 而不是裸 `bool` ──────────────
@@ -379,6 +380,10 @@ impl ServerState {
         // 每账号的余额查询记录（余额不足跳过 / 自动禁用的底座）：装库句柄时
         // 顺带做旧 kv 快照的一次性迁移与内存事实表的装载（见 usage_records 模块头）。
         core::usage_records::install(db.clone());
+        // 积分余额的时间序列快照（本地定制，不走 schema 版本链，表自建）：写入点在
+        // `usage_records::write_result` 的成功分支，每次余额查询每个积分钱包一行。
+        core::credit_snapshots::install(db.clone());
+        core::daily_credit_burn::install(db.clone());
         // 签到记录的明细台账（签到中心「签到记录」页）：装句柄即可，记账点在
         // `core::billing::checkin::run_checkin`（唯一），台账全量保留 ——
         // 清历史走签到记录页自己的「清空 / 按筛选删除」（见 checkin_records 模块头）。
@@ -601,6 +606,7 @@ impl ServerState {
             update,
             request_stats,
             advertisements: core::advertisements::AdvertisementCache::new(db.clone()),
+            docs: core::docs::DocsCache::new(db.clone()),
             panel_events_stop: tokio_util::sync::CancellationToken::new(),
             db,
             upgrade_pending: Arc::new(AtomicBool::new(upgrade_pending)),
@@ -777,6 +783,8 @@ impl ServerState {
         core::scheduled_tasks::spawn(state.store.clone(), state.update.clone());
         core::task_plugins::spawn_scheduler();
         core::upstream_versions::spawn();
+        state.advertisements.warm_up();
+        state.docs.warm_up();
         // 配置更新和插件热加载会唤醒排程，关闭时保持等待而不是省掉调度循环。
         core::growth_scheduler::spawn(state.store.clone());
         // ZCode 活动套餐的「推理要不要验证码令牌」由上游配置说 —— 那份同步
@@ -860,6 +868,10 @@ impl ServerState {
 
     pub fn advertisements(&self) -> &core::advertisements::AdvertisementCache {
         &self.advertisements
+    }
+
+    pub fn docs(&self) -> &core::docs::DocsCache {
+        &self.docs
     }
 
     /// 还有没有待迁移的旧文件（升级弹窗的判据；见字段说明）。
