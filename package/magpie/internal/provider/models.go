@@ -115,7 +115,9 @@ func (p Provider) listed() []catalog.Model {
 		if p.synthetic() {
 			catalog.KeepListedLevels(out, live)
 		}
-		return catalog.Named(p.foldEffortVariants(out))
+		// out is Decorate's own, and foldEffortVariants gives it or a
+		// list of its own back: named where it lies
+		return catalog.NamedOwned(p.foldEffortVariants(out))
 	}
 	if p.IsAzure() {
 		// an Azure resource serves its deployments alone, named as the
@@ -2005,14 +2007,19 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 	if p.ServesNone() || p.waitsForPicks() {
 		return nil
 	}
-	byID := make(map[string]catalog.Model, len(avail))
-	for _, m := range avail {
-		byID[m.ID] = m
+	// where each id's model is: its place in avail, or past avail's end
+	// its place in what pick adds. A map of the models themselves copied
+	// each one (a catalog.Model is several hundred bytes) and grew with
+	// them: ~70 KB of every request's look at a provider of 20 picks.
+	listed := avail
+	at := make(map[string]int, len(listed))
+	for i, m := range listed {
+		at[m.ID] = i
 	}
 	pick := func(ids []string) []catalog.Model {
 		var unlisted []catalog.Model
 		for _, id := range ids {
-			if _, ok := byID[id]; !ok {
+			if _, ok := at[id]; !ok {
 				// with the levels the gateway fits an effort to (Known),
 				// not the none effortsOf takes a vendor's word for: the
 				// vendor's list doesn't have it, so it gave no word (#597)
@@ -2023,14 +2030,21 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 		if !p.IsAzure() {
 			// Available has already named the listed models. Reserve their
 			// names and ids without refilling ones it left as ids.
-			unlisted = catalog.Named(unlisted, avail...)
+			unlisted = catalog.NamedOwned(unlisted, listed...)
 		}
-		for _, m := range unlisted {
-			byID[m.ID] = m
+		for i, m := range unlisted {
+			at[m.ID] = len(listed) + i
 		}
 		out := make([]catalog.Model, 0, len(ids))
 		for _, id := range ids {
-			out = append(out, byID[id])
+			switch i, ok := at[id]; {
+			case !ok:
+				out = append(out, catalog.Model{})
+			case i < len(listed):
+				out = append(out, listed[i])
+			default:
+				out = append(out, unlisted[i-len(listed)])
+			}
 		}
 		return out
 	}
@@ -2043,7 +2057,7 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 		// too: a pick made while its list had gpt-5.5 stayed offered after
 		// the list dropped it, and the backend refused every request for
 		// it (#4772). It comes back when the list has it again.
-		picks = slices.DeleteFunc(slices.Clone(picks), func(id string) bool { _, ok := byID[id]; return !ok })
+		picks = slices.DeleteFunc(slices.Clone(picks), func(id string) bool { _, ok := at[id]; return !ok })
 	} else if p.Account != nil && p.Account.unusable != nil {
 		// with no list fetched, a pick the account can't be served (a
 		// ZCode Start Plan account's GLM-5.3) is left out all the same
@@ -2406,8 +2420,38 @@ func (p Provider) FreeModel(model string) bool {
 			break
 		}
 	}
+	return p.listedAtZero(model)
+}
+
+// listedAtZero is FreeModel's word for a model the vendor's list doesn't
+// call free: its list price is 0.
+func (p Provider) listedAtZero(model string) bool {
 	pr, ok := p.ListPrice(model)
 	return ok && pr.Input == 0 && pr.Output == 0 && pr.CacheRead == 0 && pr.CacheWrite == 0
+}
+
+// FreeModels is FreeModel for many of p's models, its Available built
+// once for them all rather than for each: Routing's pass over the groups'
+// members built it again for every member of a provider.
+func (p Provider) FreeModels() func(model string) bool {
+	if p.CountFree {
+		return func(string) bool { return true }
+	}
+	var free map[string]bool
+	return func(model string) bool {
+		if free == nil {
+			// the first of an id, as FreeModel's loop finds it
+			ms := p.Available()
+			free = make(map[string]bool, len(ms))
+			for _, m := range ms {
+				id := strings.ToLower(m.ID)
+				if _, ok := free[id]; !ok {
+					free[id] = m.Free
+				}
+			}
+		}
+		return free[strings.ToLower(model)] || p.listedAtZero(model)
+	}
 }
 
 // PricedFree says model is listed at $0 on p (ListPrice) on every count
@@ -3407,7 +3451,13 @@ func priceOf(s settings.Settings, p Provider, known bool, model string, at time.
 // with Price.In and tell whether it did. A model served at no cost there
 // (FreeModel) costs nothing.
 func (p Provider) PriceAt(s settings.Settings, model string, at time.Time) (catalog.Price, bool) {
-	if p.FreeModel(model) {
+	return p.PriceAtFree(s, model, at, p.FreeModel)
+}
+
+// PriceAtFree is PriceAt with free as p's FreeModel: FreeModels' for a
+// caller pricing many of p's models.
+func (p Provider) PriceAtFree(s settings.Settings, model string, at time.Time, free func(model string) bool) (catalog.Price, bool) {
+	if free(model) {
 		return catalog.Price{}, true
 	}
 	// a key that bills at its own rate (KeyPriceRates) is priced at it,
@@ -4523,18 +4573,31 @@ func ServedEntryOf(id string) (Entry, bool) {
 		return Entry{}, false
 	}
 	p, err := Find(pid)
-	if err != nil || !p.serves(model) {
+	if err != nil {
 		return Entry{}, false
 	}
-	s := settings.Load()
-	for _, ms := range [][]catalog.Model{p.Available(), p.Exposed()} {
-		for _, m := range ms {
-			if m.ID == model {
-				return entryFor(*p, m, s), true
-			}
+	// the vendor's list, else what is exposed of it: what p.serves asks,
+	// read once. serves read both and this read both again, so a request
+	// built the exposed list twice.
+	avail := p.Available()
+	m, ok := modelOf(avail, model)
+	if !ok {
+		m, ok = modelOf(p.ExposedOf(avail), model)
+	}
+	if !ok {
+		return Entry{}, false
+	}
+	return entryFor(*p, m, settings.Load()), true
+}
+
+// modelOf is the first model of ms with id.
+func modelOf(ms []catalog.Model, id string) (catalog.Model, bool) {
+	for _, m := range ms {
+		if m.ID == id {
+			return m, true
 		}
 	}
-	return Entry{}, false
+	return catalog.Model{}, false
 }
 
 func entryIn(entries []Entry, id string) (Entry, bool) {
