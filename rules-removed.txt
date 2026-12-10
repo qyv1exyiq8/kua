@@ -1,5 +1,5 @@
-ians.in##.add-inner
-pinterest.com##[role="listitem"]:has(.box_k[class^="box_k margin"] + [class^="box_k margin"] span[style="color: var(--sema-color-text-subtle);"])
-||526ed1e8fa.0ec9b6f69b.com^
-||beacon.logging.zozo.com^
-||c9.bwgtqwn7m2fknhkx1nx8zl2nm555.cfd^
+1sale.com,7billionworld.com,9jaflaver.com,appdoze.net,bestcrazygames.com,canstar.com.au,canstarblue.co.nz,cheapies.nz,climatechangenews.com,cointribune.com,cosmeticsbusiness.com,cryptonomist.ch,currencyrate.today,daily-sun.com,eventcinemas.co.nz,ezgif.com,gagadget.com,gamesadshopper.com,geo.tv,govtrack.us,gramfeed.com,hentaikun.com,herzindagi.com,hockeyfeed.com,i24news.tv,icons8.com,idiva.com,indiatimes.com,inspirock.com,islamchannel.tv,m.economictimes.com,mangasect.com,mb.com.ph,medicalxpress.com,mehrnews.com,meta-calculator.com,mini-ielts.com,motionbgs.com,motogp.com,mugshots.com,nbc.na,news.nom.co,nsfwyoutube.com,onlinerekenmachine.com,onlymyhealth.com,ozbargain.com.au,piliapp.com,pixiv.net,readcomicsonline.ru,recipes.net,robuxtousd.com,russia-insider.com,savevideo.me,search.illicit.pw,sgcarmart.com,sherdog.com,straitstimes.com,teamblind.com,tehrantimes.com,thatmaidguy.su,thedailyjagran.com,thenews.com.pk,thestar.com.my,unb.com.bd,viamichelin.com,viamichelin.ie,vijesti.me,y8.com,yummy.ph##.ads
+pinterest.com##[role="listitem"]:has(.box_k[class^="box_k margin"] + [class^="box_k margin"] span[style^="color:"])
+||backbeatmedia.com^$third-party
+||c3c3859975.1c0fbd6768.com^
+||cdn.statically.io/gh/ad-shield/
