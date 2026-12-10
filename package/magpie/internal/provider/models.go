@@ -288,7 +288,9 @@ func (p Provider) live() ([]catalog.Model, time.Time, bool) {
 		at time.Time
 		ok bool
 	}
-	l := heldOf("fetched:"+p.ID, func() live { ms, at, ok := catalog.Live(p.ID); return live{ms, at, ok} })
+	// the list read, not a copy: every caller only reads it, as one held
+	// is shared by a request's callers anyway
+	l := heldOf("fetched:"+p.ID, func() live { ms, at, ok := catalog.LiveShared(p.ID); return live{ms, at, ok} })
 	return l.ms, l.at, l.ok
 }
 
@@ -740,6 +742,40 @@ var newFetches = struct {
 // restarted by hand).
 var newFetchRetry = time.Minute
 
+// newFetchMost is how long, at most, a background ask (KeepNewListed's
+// minute, the panel's FetchNewSoon, the Providers page's FetchNewBehind)
+// leaves an account whose list keeps failing. Each failure in a row
+// doubles newFetchRetry up to it: an account its vendor refuses for good
+// (a Gemini CLI sign-in Google no longer serves) was asked every minute,
+// 1,440 requests and log lines a day, each answered the same. A sign-in's
+// wait, start-up and the terminal still ask after newFetchRetry, and a
+// list that comes resets the count.
+var newFetchMost = 30 * time.Minute
+
+// newFailed counts each account's fetches by FetchNew that failed in a
+// row, by its id; newFetches held.
+var newFailed = map[string]int{}
+
+// newFailWhy is each failing account's last reason, logged when it
+// changes; newFetches held.
+var newFailWhy = map[string]string{}
+
+// newFetchWait is how long after a failed try an account is left before
+// it is asked again: newFetchRetry, or for a background ask (patient)
+// that doubled for each failure in a row before the last, up to
+// newFetchMost.
+func newFetchWait(id string, patient bool) time.Duration {
+	n := newFailed[id]
+	if !patient || n <= 1 {
+		return newFetchRetry
+	}
+	d := newFetchRetry
+	for i := 1; i < n && d < newFetchMost; i++ {
+		d *= 2
+	}
+	return min(d, max(newFetchMost, newFetchRetry))
+}
+
 // fetchingNew is set while a FetchNew started in the background
 // (FetchNewSoon, FetchNewBehind) picks the accounts due or runs; newSoonAt
 // is when the last one started.
@@ -766,7 +802,7 @@ func FetchNewSoon(timeout time.Duration) {
 	// until FetchNew counts itself
 	go func() {
 		defer fetchingNew.Store(false)
-		FetchNew(timeout)
+		fetchNew(timeout, true)
 	}()
 }
 
@@ -799,11 +835,11 @@ func fetchNewGo(timeout time.Duration) {
 	}
 	if !newFetches.TryLock() {
 		// behind a FetchNew under way, which the page doesn't wait on
-		run(func() { FetchNew(timeout) })
+		run(func() { fetchNew(timeout, true) })
 		return
 	}
-	ps := All()
-	due, _ := newDue(ps)
+	ps := sharedAll()
+	due, _ := newDueWaiting(ps, true)
 	relist := pluginListDue(ps)
 	if len(due) == 0 && !relist {
 		newFetches.Unlock()
@@ -839,11 +875,15 @@ func FetchingNew() bool { return newRunning.Load() > 0 || fetchingNew.Load() }
 // whether an account is left without its list (one that failed, or that
 // failed less than newFetchRetry ago), for a caller with no page to ask
 // again from (the terminal, magpie serve) to try once more later.
-func FetchNew(timeout time.Duration) (missing bool) {
+func FetchNew(timeout time.Duration) (missing bool) { return fetchNew(timeout, false) }
+
+// fetchNew is FetchNew; patient for a page's background ask, which leaves
+// an account that keeps failing longer (newFetchWait).
+func fetchNew(timeout time.Duration, patient bool) (missing bool) {
 	newRunning.Add(1)
 	defer newRunning.Add(-1)
 	newFetches.Lock()
-	missing = fetchNewHeld(context.Background(), timeout)
+	missing = fetchNewHeld(context.Background(), timeout, patient)
 	newFetches.Unlock()
 	// the plugins' listing, one every caller shares, is waited for
 	// outside the lock: a page's read after a sign-in isn't held behind
@@ -855,8 +895,8 @@ func FetchNew(timeout time.Duration) (missing bool) {
 }
 
 // fetchNewHeld is FetchNew with newFetches held.
-func fetchNewHeld(ctx context.Context, timeout time.Duration) (missing bool) {
-	due, skipped := newDue(All())
+func fetchNewHeld(ctx context.Context, timeout time.Duration, patient bool) (missing bool) {
+	due, skipped := newDueWaiting(sharedAll(), patient)
 	if fetchDue(ctx, due, timeout) {
 		missing = true
 	}
@@ -902,7 +942,7 @@ func waitPluginLists(ctx context.Context, timeout time.Duration) bool {
 func PluginListsComing() bool {
 	// first: All may ask Cached, which begins the listing when none is
 	// under way
-	return pluginListDue(All()) && plugin.Relisting()
+	return pluginListDue(sharedAll()) && plugin.Relisting()
 }
 
 // newFetch is a provider FetchNew asks for its list, and whether for its
@@ -914,7 +954,14 @@ type newFetch struct {
 
 // newDue is those of ps FetchNew asks for their lists now, and those
 // skipped as they failed less than newFetchRetry ago; newFetches held.
-func newDue(ps []Provider) (due, skipped []newFetch) {
+func newDue(ps []Provider) (due, skipped []newFetch) { return newDueWaiting(ps, false) }
+
+// newDueWaiting is newDue, an account that failed left newFetchWait. ps
+// may be sharedAll's, only read: a due one is fetched from a copy of its
+// own (clone), and every other is passed over uncopied. All copied every
+// provider, each model list, key and header, for the minute's look that
+// fetches none (~1.3 MB a look on an idle magpie with its accounts).
+func newDueWaiting(ps []Provider, patient bool) (due, skipped []newFetch) {
 	for _, p := range ps {
 		// a list of decision models fetched before magpie kept their
 		// windows and input, or not fetched yet (ARNO on Discord)
@@ -936,11 +983,11 @@ func newDue(ps []Provider) (due, skipped []newFetch) {
 		if p.IsPlugin() && AskedOnly(p.PluginProvider()) && !decide {
 			continue
 		}
-		if t, ok := newFetches.m[p.ID]; ok && time.Since(t) < newFetchRetry {
+		if t, ok := newFetches.m[p.ID]; ok && time.Since(t) < newFetchWait(p.ID, patient) {
 			skipped = append(skipped, newFetch{p, decide})
 			continue
 		}
-		due = append(due, newFetch{p, decide})
+		due = append(due, newFetch{p.clone(), decide})
 	}
 	return due, skipped
 }
@@ -966,8 +1013,16 @@ func fetchDue(ctx context.Context, due []newFetch, timeout time.Duration) (faile
 			_, err = p.Fetch(fctx)
 		}
 		if err != nil {
-			log.Println(p.ID + ": " + err.Error())
+			newFailed[p.ID]++
+			// said once per change of reason, not on every try
+			if newFailWhy[p.ID] != err.Error() {
+				log.Println(p.ID + ": " + err.Error())
+			}
+			newFailWhy[p.ID] = err.Error()
 			failed = true
+		} else {
+			delete(newFailed, p.ID)
+			delete(newFailWhy, p.ID)
 		}
 		cancel()
 	}
@@ -2017,7 +2072,15 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 		at[m.ID] = i
 	}
 	pick := func(ids []string) []catalog.Model {
-		var unlisted []catalog.Model
+		missing := 0
+		for _, id := range ids {
+			if _, ok := at[id]; !ok {
+				missing++
+			}
+		}
+		// sized at once: grown by doubling, a provider's 20 picks the
+		// vendor doesn't list were copied five times over
+		unlisted := make([]catalog.Model, 0, missing)
 		for _, id := range ids {
 			if _, ok := at[id]; !ok {
 				// with the levels the gateway fits an effort to (Known),
@@ -2034,6 +2097,11 @@ func (p Provider) ExposedOf(avail []catalog.Model) []catalog.Model {
 		}
 		for i, m := range unlisted {
 			at[m.ID] = len(listed) + i
+		}
+		if len(unlisted) == len(ids) && len(at) == len(listed)+len(unlisted) {
+			// every pick unlisted, each once: unlisted is already them,
+			// in their order, and the copy below would be the same
+			return unlisted
 		}
 		out := make([]catalog.Model, 0, len(ids))
 		for _, id := range ids {
