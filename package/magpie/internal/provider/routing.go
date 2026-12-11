@@ -208,6 +208,9 @@ func SetKeepLogin(id string, keep bool) error {
 	if keep && p.SwitchOnly {
 		return errSwitchOnly(*p)
 	}
+	if keep && claudeApart(p.ID) {
+		return errClaudeIsolated
+	}
 	chosen := p.keepsLogin() && p.KeepLoginAs != ""
 	p.KeepLogin, p.KeepLoginAs = keep, ""
 	if err := Save(*p); err != nil {
@@ -235,6 +238,9 @@ func SetSwitchOnly(id string, on bool) error {
 	agy := p.ID == agyCLIID && p.IsPlugin()
 	if !agy && (p.Account == nil || p.Account.Agent != p.ID || p.ID != "codex" && p.ID != "claude") {
 		return fmt.Errorf("magpie doesn't route %s's own requests for account failover", p.Name)
+	}
+	if on && p.ID == "claude" && p.Isolated {
+		return errClaudeIsolated
 	}
 	p.SwitchOnly = on
 	if on {
@@ -355,7 +361,7 @@ func SwitchOnly(agent string) bool {
 	}
 	for _, p := range f.Providers {
 		if p.ID == agent {
-			return p.SwitchOnly
+			return p.SwitchOnly && !(p.ID == "claude" && p.Isolated)
 		}
 	}
 	return false
@@ -636,12 +642,20 @@ func (a Allowance) For(model string, now time.Time) (used float64, renews []time
 // again, while what a week has left is lost at its reset, so a week at
 // 90% renewing today is spent first, not kept for last
 // (ysicing_01858 on Discord). A window whose reset has passed is empty.
+// Credits with no reset and no span that tell when they expire
+// (Limit.RunsOut) are a budget too, not a rate cap: what is left is lost
+// as they expire, so an account at 93% of them whose daily credits end
+// this week is spent first, not kept behind one with a third left that
+// keeps for months (bitssly, plugins#2298: 小浣熊's daily pool).
 func (a Allowance) CapUsed(model string, now time.Time) float64 {
 	model = strings.ToLower(model)
 	used := 0.0
 	for _, l := range a {
 		if !l.applies(model) || l.Span >= budgetSpan {
 			continue
+		}
+		if l.Span == 0 && l.Resets.IsZero() && !l.RunsOut.IsZero() {
+			continue // credits that expire on their own days: a budget
 		}
 		if !l.Resets.IsZero() && !l.Resets.After(now) {
 			continue
@@ -965,7 +979,9 @@ const FreshPace = 100 / (7 * 24.0)
 // renews, zero when it isn't known. A window not started, or whose reset
 // isn't known, is taken to run its whole span from now; one that doesn't
 // say how long it runs (a plugin may not) is a budget, for as long as its
-// reset says, else a week. The hours until a reset are never taken as
+// reset says, else a week, or until its soonest credits lapse when it
+// tells that and it is later (Limit.RunsOut: nothing it has is lost
+// before, #9706). The hours until a reset are never taken as
 // fewer than one, or a window a minute from renewing would outweigh all
 // the rest. An account whose vendor tells no budget window, only a short
 // one (Claude Enterprise's five hours), has nothing longer to keep for:
@@ -1068,6 +1084,14 @@ func (a Allowance) pace(model string, now time.Time) paceRead {
 		until, renews := l.Span, time.Time{}
 		if until == 0 {
 			until = weekSpan
+			// credits that lapse on their own days, with no reset: none
+			// of what is left is lost before the soonest of them lapse,
+			// so a purchase that keeps for months goes by those months,
+			// not a week, behind daily credits that end this week
+			// (bitssly, plugins#2298; #9706)
+			if l.Resets.IsZero() && l.RunsOut.After(now.Add(weekSpan)) {
+				until, renews = l.RunsOut.Sub(now), l.RunsOut
+			}
 		}
 		if l.Resets.After(now) {
 			until, renews = l.Resets.Sub(now), l.Resets

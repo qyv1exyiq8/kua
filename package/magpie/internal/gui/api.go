@@ -2607,15 +2607,22 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	mux.HandleFunc("POST /api/settings/full-context", func(rw http.ResponseWriter, r *http.Request) {
 		// At, when given, is a threshold to compact at instead, in
 		// tokens: 0 is the working window again (#876)
+		// Default, with On, is Default window: each model's listed one
+		// (settings.DefaultWindow)
 		var in struct {
-			On bool
-			At *int
+			On, Default bool
+			At          *int
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
 			return
 		}
-		err := provider.SetFullContext(in.On)
+		var err error
+		if in.On && in.Default {
+			err = provider.SetDefaultWindow()
+		} else {
+			err = provider.SetFullContext(in.On)
+		}
 		if err == nil && !in.On && in.At != nil {
 			err = provider.SetCompactAt(*in.At)
 		}
@@ -2657,9 +2664,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// false follows the one for every agent again
 	mux.HandleFunc("POST /api/settings/agent-compact", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Agent     string
-			Own, Full bool
-			At        int
+			Agent              string
+			Own, Full, Default bool
+			At                 int
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -2667,7 +2674,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		var c *settings.AgentCompact
 		if in.Own {
-			c = &settings.AgentCompact{At: in.At, Full: in.Full}
+			c = &settings.AgentCompact{At: in.At, Full: in.Full, Default: in.Default}
 		}
 		if err := provider.SetAgentCompact(in.Agent, c); err != nil {
 			fail(rw, err)
@@ -3408,7 +3415,9 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 	// (CardsHidden), a client it counts as one of the agents (Count,
 	// #1958; As "" counts it on its own again), and a provider whose cards
 	// it shows inside another's (Bound; To "" shows them on their own
-	// again), in magpie's settings; one not sent stays as it is
+	// again), and a name and icon for a client magpie doesn't know (Look,
+	// from a request's details; Name "" takes them away), in magpie's
+	// settings; one not sent stays as it is
 	mux.HandleFunc("POST /api/usage/arrange", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Order         *[]string
@@ -3418,6 +3427,7 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			WindowsHidden *[]string
 			Count         *struct{ Client, As string }
 			Bound         *struct{ From, To string }
+			Look          *struct{ Client, Name, Icon string }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
@@ -3431,6 +3441,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 				return
 			}
 			s.ClientAgents = m
+		}
+		if in.Look != nil {
+			m, err := lookClient(s.ClientLooks, in.Look.Client, in.Look.Name, in.Look.Icon)
+			if err != nil {
+				fail(rw, err)
+				return
+			}
+			s.ClientLooks = m
 		}
 		if in.Bound != nil {
 			m, err := bindUsage(s.UsageBound, in.Bound.From, in.Bound.To)
@@ -4926,6 +4944,46 @@ func countClient(m map[string]string, client, as string) (map[string]string, err
 		return nil, fmt.Errorf("%s is not an agent magpie knows", as)
 	}
 	out[strings.ToLower(client)] = as
+	return out, nil
+}
+
+// lookClient is ClientLooks with client given name and icon, or with its
+// look taken away for an empty name. A client magpie names itself (a
+// known agent, magpie) takes no look, so a name the user gave can never
+// stand over a real agent's. "other" takes one: it is every caller magpie
+// couldn't tell apart, and a user whose only such caller is one app of
+// theirs names it by that (TJHHHH on Discord); its records stay "other".
+// The name is cut at 48 characters; the icon is a picture magpie keeps
+// (provider.StoreIcon's "file:…") or none.
+func lookClient(m map[string]settings.ClientLook, client, name, icon string) (map[string]settings.ClientLook, error) {
+	client, name, icon = strings.TrimSpace(client), strings.Join(strings.Fields(name), " "), strings.TrimSpace(icon)
+	if client == "" {
+		return nil, fmt.Errorf("no client to name")
+	}
+	if usage.IsAgent(client) || usage.IsAgent(strings.ToLower(client)) || usage.AgentOf(client) == "magpie" || strings.HasPrefix(strings.ToLower(client), "magpie") {
+		return nil, fmt.Errorf("%s is named by magpie", client)
+	}
+	out := maps.Clone(m)
+	if out == nil {
+		out = map[string]settings.ClientLook{}
+	}
+	if name == "" {
+		delete(out, client)
+		return out, nil
+	}
+	if r := []rune(name); len(r) > 48 {
+		name = strings.TrimSpace(string(r[:48]))
+	}
+	if icon != "" {
+		f := ""
+		if name, ok := strings.CutPrefix(icon, "file:"); ok {
+			f = provider.IconFile(name)
+		}
+		if _, err := os.Stat(f); f == "" || err != nil {
+			return nil, fmt.Errorf("not an icon magpie keeps: %s", icon)
+		}
+	}
+	out[client] = settings.ClientLook{Name: name, Icon: icon}
 	return out, nil
 }
 
