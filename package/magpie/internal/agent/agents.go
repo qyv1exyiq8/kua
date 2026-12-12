@@ -147,6 +147,19 @@ func init() {
 		at := here(home)
 		return claudeRouted(at, filepath.Join(at.claudeDir(), "settings.json"))
 	}
+	// and the codex the Codex app and the editor extensions carry, which
+	// the backend's model list is asked for too: the app runs ahead of
+	// npm's latest, and lists models no release asks for yet
+	provider.CodexAppVersions = func() []string {
+		home, _ := homes()
+		var out []string
+		for _, r := range codexReaders(here(home)) {
+			if r.Kind != "cli" && r.Version != "" {
+				out = append(out, r.Version)
+			}
+		}
+		return out
+	}
 	provider.CodexHoldMatters = func() bool {
 		home, _ := homes()
 		a := codex(home)
@@ -310,16 +323,6 @@ var others = []*Agent{
 	// icon is the app's own, CatPawAI.icns of catpawai.dmg, cut to its tile
 	// (KenyonCode on X)
 	{ID: "catpaw", Name: "CatPaw", Icon: "catpaw"},
-	// Infinitary (infinitary-labs/infinitary-apps) reaches the gateway as a
-	// Custom API connection the user adds in its Settings, with no config
-	// magpie can write: the connection and its key are kept in its own
-	// account store, checked and read at start, and a connection file
-	// carries no key and waits for the user's approval. Its requests go out
-	// through node:http with no User-Agent (src/core/pi/customApiTransport.ts),
-	// so it is known by its key, magpie-infinitary, or by its address,
-	// <gateway>/agent/infinitary/v1, as memory is by its token. Its icon is
-	// the app's own packaging/build/icon.png at 64px, inside an SVG (#8465).
-	{ID: "infinitary", Name: "Infinitary", Icon: "infinitary-color"},
 	// Proval (seoes/proval) is a code-review server the user points at a
 	// model provider in its own web dashboard, kept in its database, so
 	// there is no config magpie can write. Its model calls go out with the
@@ -505,6 +508,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		workbuddyAI(home),
 		codebuddy(home),
 		pencil(home),
+		infinitary(home, cfg),
 		paseo(home),
 		openPencil(home, cfg),
 		openBot(home, cfg),
@@ -519,6 +523,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		tinycast(home),
 		wox(home),
 		juggler(home, cfg),
+		nextai(home, cfg),
 		kiroCrew(home),
 		t3code(home),
 		orca(home, cfg),

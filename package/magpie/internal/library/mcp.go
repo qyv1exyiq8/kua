@@ -433,6 +433,14 @@ const (
 	// no type or transport, and a url is streamable HTTP alone
 	// (freehand/mcp.py; the file is read with json.loads, session.py)
 	fmtFreehand
+	// fmtJuggler is Juggler's mcp.json in its config folder: transport (or
+	// type, an alias it folds onto transport) says http or sse beside a
+	// url, and an entry with neither is stdio, a url or not
+	// (cmd/juggler/mcp/config.go, juggler-ai/juggler v0.8.5)
+	fmtJuggler
+	// fmtFx is fx's ~/.fx/mcp.json (fx.go): a command with no type, a url
+	// with type http or sse, under "mcp" or mcpServers (key)
+	fmtFx
 )
 
 // mcpFile is the file an agent keeps its user-wide MCP servers in.
@@ -538,6 +546,11 @@ func (f *mcpFile) supports(s *Server) error {
 	}
 	if f.Format == fmtScience {
 		if err := scienceTakes(s); err != nil {
+			return err
+		}
+	}
+	if f.Format == fmtFx {
+		if err := fxTakes(s); err != nil {
 			return err
 		}
 	}
@@ -713,8 +726,20 @@ func (f *mcpFile) startupKey() string {
 		return "connect_timeout"
 	case fmtCrush:
 		return "timeout"
+	case fmtFx:
+		// how long its start may take, in milliseconds, 30s unless set
+		// (mcp_host/config.zig start_ms, mcp_contract.zig)
+		return "startup_timeout_ms"
 	}
 	return ""
+}
+
+// startupPer is how many of the startup key's unit make a second.
+func (f *mcpFile) startupPer() int {
+	if f.Format == fmtFx {
+		return 1000
+	}
+	return 1
 }
 
 // startupTheirs says whether old has a startup timeout magpie didn't
@@ -727,7 +752,7 @@ func (f *mcpFile) startupTheirs(s *Server, old map[string]any) bool {
 		}
 	}
 	v, ok := old[f.startupKey()]
-	return ok && (s.startupWrote == 0 || !isNumber(v, s.startupWrote))
+	return ok && (s.startupWrote == 0 || !isNumber(v, s.startupWrote*float64(f.startupPer())))
 }
 
 // startupWritten records magpie's startup timeout in seconds for its next
@@ -750,7 +775,7 @@ func (f *mcpFile) startupBehind(s *Server, old map[string]any) bool {
 	if s.StartupTimeout == 0 {
 		return ok
 	}
-	return !isNumber(v, float64(s.StartupTimeout))
+	return !isNumber(v, float64(s.StartupTimeout*f.startupPer()))
 }
 
 // timesWrote is what magpie last wrote in a server's entry of the timeouts it
@@ -880,6 +905,10 @@ var callKeys = map[mcpFormat]callKey{
 	// request's (amazon-q-developer-cli custom_tool.rs, 120000 unless
 	// set)
 	fmtKiro: {key: "timeout", per: 1000},
+	// fx's operation_timeout_ms: how long a request may go without an
+	// answer, in milliseconds (mcp_host/config.zig idle_ms, five minutes
+	// unless set)
+	fmtFx: {key: "operation_timeout_ms", per: 1000},
 	// Claude Code's mcpServers: timeout, in milliseconds, a tool call's
 	// whole (MCP_TOOL_TIMEOUT unless set; it lifts the five minutes a
 	// call over HTTP may go without a word too). Droid reads the same
@@ -1226,6 +1255,30 @@ func (f *mcpFile) encode(s *Server) ordered {
 				add("transport", "stdio")
 			}
 		}
+	case fmtJuggler:
+		// as Juggler's own MCP settings write one: transport only for a
+		// url, a command's left out as stdio is its default
+		if s.Remote() {
+			add("url", s.URL)
+			add("transport", s.Transport)
+			optional("headers", s.Headers)
+		} else {
+			add("command", s.Command)
+			add("args", list(s.Args))
+			optional("env", s.Env)
+		}
+	case fmtFx:
+		// as `fx mcp add` writes one (mcp_host/config_file.zig): a
+		// command's type is left out, stdio being fx's default
+		if s.Remote() {
+			add("type", s.Transport)
+			add("url", s.URL)
+			optional("headers", s.Headers)
+		} else {
+			add("command", s.Command)
+			add("args", list(s.Args))
+			optional("env", s.Env)
+		}
 	case fmtOpenClaw:
 		// as `openclaw mcp set` takes one: a url with no transport is
 		// SSE to OpenClaw, so streamable HTTP is named, and `type: "http"`
@@ -1416,7 +1469,7 @@ func (f *mcpFile) encode(s *Server) ordered {
 		}
 	}
 	if k := f.startupKey(); k != "" && s.StartupTimeout > 0 {
-		add(k, s.StartupTimeout)
+		add(k, s.StartupTimeout*f.startupPer())
 	}
 	switch f.Format {
 	case fmtCodex, fmtGoose, fmtOpenClaw:
@@ -1561,6 +1614,55 @@ func (f *mcpFile) decode(name string, m map[string]any) (*Server, bool) {
 			remote(t, u, m["headers"])
 		} else {
 			local(str(m, "command"), m["args"], m["env"])
+		}
+	case fmtJuggler:
+		// transport, else type, decides (normalize in its config.go), and
+		// the four spellings of streamable HTTP are one; an entry naming
+		// neither is stdio even with a url, and one naming a kind Juggler
+		// can't start is no server
+		t := strings.ToLower(strings.TrimSpace(str(m, "transport")))
+		if t == "" {
+			t = strings.ToLower(strings.TrimSpace(str(m, "type")))
+		}
+		switch t {
+		case "", "stdio":
+			local(str(m, "command"), m["args"], m["env"])
+		case "http", "streamable", "streamable-http", "streamablehttp":
+			remote("http", str(m, "url"), m["headers"])
+		case "sse":
+			remote("sse", str(m, "url"), m["headers"])
+		}
+	case fmtFx:
+		// as fx reads one (project_config.zig parseServerEntry): no type,
+		// local or stdio is a command, whole or an array with its args, its
+		// environment, else env; http and streamable-http are streamable
+		// HTTP. A url with no type, or a type fx doesn't know, is no server
+		_, typed := m["type"]
+		switch t := str(m, "type"); {
+		case t == "http" || t == "streamable-http":
+			remote("http", str(m, "url"), m["headers"])
+		case t == "sse":
+			remote("sse", str(m, "url"), m["headers"])
+		case t == "local" || t == "stdio" || !typed && m["url"] == nil:
+			env := m["environment"]
+			if env == nil {
+				env = m["env"]
+			}
+			if c, ok := m["command"].([]any); ok {
+				all := make([]string, 0, len(c))
+				for _, v := range c {
+					if w, ok := v.(string); ok {
+						all = append(all, w)
+					}
+				}
+				if len(all) == 0 || len(all) != len(c) {
+					break
+				}
+				local(all[0], nil, env)
+				s.Args = all[1:]
+			} else {
+				local(str(m, "command"), m["args"], env)
+			}
 		}
 	case fmtCline:
 		// the flat shape Cline's extension wrote is read too, a url with
@@ -1966,6 +2068,13 @@ var owned = map[mcpFormat][]string{
 	fmtOmp:    {"type", "url", "headers", "command", "args", "env"},
 	fmtKimi:   {"transport", "type", "url", "headers", "command", "args", "env"},
 	fmtDevin:  {"transport", "type", "url", "headers", "command", "args", "env"},
+	// enabled, tools, defaultArguments, autoApprove and lazyTools are the
+	// user's, set in Juggler's MCP settings
+	fmtJuggler: {"transport", "type", "url", "headers", "command", "args", "env"},
+	// enabled, shared, required, restart_limit, oauth, header_env,
+	// bearer_token_env and a timeout magpie didn't write are the user's;
+	// environment goes, as fx would read it over magpie's env
+	fmtFx: {"type", "url", "headers", "command", "args", "env", "environment"},
 	// enabled, startup_timeout_sec and a tool_timeout_sec magpie didn't
 	// write (callKeys) are the user's
 	fmtGrok: {"type", "url", "headers", "command", "args", "env"},
@@ -2162,7 +2271,29 @@ func (f *mcpFile) putEntry(s *Server, o ordered) error {
 		return sciencePut(f.Path, s.Name, o)
 	case fmtPIDesktop:
 		return piDesktopPut(f.Path, s.Name, o)
+	case fmtJuggler, fmtFx:
+		// Juggler keeps its mcp.json, with its headers' tokens and env's
+		// secrets, owner-only (writePrivateFile in cmd/juggler/mcp), and fx
+		// its own (config_file.zig replaceProfile): one
+		// magpie makes is so too from its first byte (the write keeps an
+		// existing file's mode), and one there keeps its own
+		if err := os.MkdirAll(filepath.Dir(f.Path), 0o755); err != nil {
+			return err
+		}
+		if nf, err := os.OpenFile(f.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+			_, werr := nf.WriteString("{}\n")
+			if err := errors.Join(werr, nf.Close()); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
 	}
+	return f.putJSON(s, o)
+}
+
+// putJSON writes the entry o for the server into a JSON file.
+func (f *mcpFile) putJSON(s *Server, o ordered) error {
 	// Claude Code saves the file under its own lock: read and written
 	// back under it, or a save of its own between the two is lost (#4747)
 	release, err := f.claudeLock()

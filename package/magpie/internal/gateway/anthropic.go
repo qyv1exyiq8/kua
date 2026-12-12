@@ -45,8 +45,8 @@ type aBlock struct {
 	Signature string `json:"signature,omitempty"`
 	// a prompt-cache breakpoint: the prompt up to here is cached
 	CacheControl map[string]string `json:"cache_control,omitempty"`
-	// sealed: a redacted_thinking block as Anthropic wrote it, which goes
-	// back as it came (Part.Sealed, #1445)
+	// sealed: a redacted_thinking or ServerBlock as the upstream wrote it,
+	// which goes back as it came (Part.Sealed, #1445, #9689)
 	sealed json.RawMessage
 }
 
@@ -164,6 +164,23 @@ func readAnthropic(body []byte, clientMarks, facts bool) (*Request, error) {
 // unusual casing or type mismatch so the caller falls back to decodeJSON.
 func anthropicFactBlocks(arr []byte) ([]Part, bool) {
 	return anthropicFactBlocksInto(nil, arr)
+}
+
+// arenaTake is a message's parts, appended to arena's spare room, and the
+// arena after them. Parts that outgrew the room are in an array of their
+// own and leave the arena as it was: growing the arena would copy every
+// message's parts before them into a new array, while those messages
+// still held the old one.
+func arenaTake(arena, parts []Part) (msgParts, after []Part) {
+	if len(parts) == 0 {
+		return nil, arena
+	}
+	if room := arena[len(arena):cap(arena)]; len(room) > 0 && &room[0] == &parts[0] {
+		after = arena[:len(arena)+len(parts)]
+	} else {
+		after = arena
+	}
+	return parts[:len(parts):len(parts)], after
 }
 
 func anthropicFactBlocksInto(out []Part, arr []byte) ([]Part, bool) {
@@ -381,7 +398,18 @@ func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer bool
 	r.Messages = make([]Message, 0, len(a.Messages))
 	var partArena []Part
 	if facts && len(a.Messages) > 0 {
-		partArena = make([]Part, 0, len(a.Messages))
+		// the parts of the messages read here, not the assistant's (taken
+		// as they are, below): a Part is ~390 bytes, and an arena of one
+		// for every message, half of them the assistant's, was ~86 KB of
+		// a Claude Code request's 2.9 MB, a third of it never used. A
+		// message past its room gets an array of its own (arenaTake).
+		n := 0
+		for _, m := range a.Messages {
+			if m.Role != "assistant" {
+				n++
+			}
+		}
+		partArena = make([]Part, 0, n+n/4+1)
 	}
 	// the cards magpie showed, sent back as the client's own calls
 	// (ownCardCall): nothing, as the cards are, with their results
@@ -398,21 +426,15 @@ func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer bool
 		if facts && len(trimmed) > 0 && trimmed[0] == '"' {
 			if sv, ok := factStringView(trimmed); ok {
 				if sv != "" {
-					start := len(partArena)
-					partArena = append(partArena, Part{Kind: Text, Text: sv})
-					msg.Parts = partArena[start:len(partArena):len(partArena)]
+					msg.Parts, partArena = arenaTake(partArena, append(partArena[len(partArena):], Part{Kind: Text, Text: sv}))
 				}
 				r.Messages = append(r.Messages, msg)
 				continue
 			}
 		}
 		if facts && !clientMarks && !advised && len(trimmed) > 0 && trimmed[0] == '[' && !bodyHas(trimmed, srvtoolPrefix) {
-			start := len(partArena)
-			if next, ok := anthropicFactBlocksInto(partArena, trimmed); ok {
-				partArena = next
-				if len(partArena) > start {
-					msg.Parts = partArena[start:len(partArena):len(partArena)]
-				}
+			if parts, ok := anthropicFactBlocksInto(partArena[len(partArena):], trimmed); ok {
+				msg.Parts, partArena = arenaTake(partArena, parts)
 				r.Messages = append(r.Messages, msg)
 				continue
 			}
@@ -595,8 +617,13 @@ func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer bool
 	}
 	// output_config's effort sets how hard the model thinks only when it
 	// was asked to think: Claude Code's title requests carry effort but no
-	// thinking, and reasoning_effort would turn it on upstream
+	// thinking, and reasoning_effort would turn it on upstream. Beside no
+	// thinking, or thinking off, it is kept apart (OutputEffort), for a
+	// Claude that reads it so (#6621).
 	// between_tools is Sonnet 5.5's thinking off (#1454)
+	if th := a.Thinking; th == nil || th.Type != "enabled" && th.Type != "adaptive" {
+		r.OutputEffort = outputConfigEffort(body)
+	}
 	if th := a.Thinking; th != nil && (th.Type == "disabled" || th.Type == "between_tools") {
 		r.ThinkOff = true
 	} else if th != nil && (th.Type == "enabled" || th.Type == "adaptive") {
@@ -954,6 +981,14 @@ func adaptiveOnly(model string) bool {
 	major, minor, ok := claudeVersionOf(model)
 	return ok && (major > 4 || major == 4 && minor >= 6)
 }
+
+// claudeTakesEffort is a Claude that takes output_config.effort, with
+// thinking on or not, without a beta header: every Claude from 4.6 on
+// (platform.claude.com/docs/en/build-with-claude/effort: "Because effort
+// applies to every output token, it works with or without thinking").
+// Opus 4.5 takes it only under effort-2025-11-24, and older ones turn it
+// away, so they are sent none they weren't sent before.
+func claudeTakesEffort(model string) bool { return adaptiveOnly(model) }
 
 // noXhigh is a Claude that thinks only adaptively but has no xhigh effort,
 // Opus and Sonnet 4.6, so it is asked max in its place. Every later one
@@ -1618,6 +1653,15 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 	} else if r.TopP != nil {
 		out["top_p"] = *r.TopP
 	}
+	if e := r.OutputEffort; !think && e != "" && claudeTakesEffort(model) {
+		// the effort a client sent with thinking off or not asked, which
+		// such a Claude reads with or without thinking: dropped, it ran
+		// at its default, and Opus 5.5, asked thinking off, at low (#6621)
+		if e == "xhigh" && noXhigh(model) {
+			e = "max"
+		}
+		out["output_config"] = map[string]any{"effort": e}
+	}
 	if s := r.Format.schema(); len(s) > 0 {
 		oc, _ := out["output_config"].(map[string]any)
 		if oc == nil {
@@ -1772,9 +1816,15 @@ func pairToolBlocks(msgs []aMessage) []aMessage {
 }
 
 // blocksCallsLast is callsLast for a built message's blocks: the ones
-// after its first call that are neither a call nor thinking go before
-// that call, an empty text block left out; blocks with none such come
-// back as they are.
+// after its first call that are neither a call, thinking, nor a sealed
+// server block (ServerBlock) go before that call, an empty text block
+// left out; blocks with none such come back as they are. Keeping sealed
+// server blocks in place preserves DeepSeek's parallel search+tool_use
+// segment order (e.g. [thinking, text, server_tool_use, tool_use,
+// web_search_tool_result]) so DeepSeek does not treat a tool_use after
+// web_search_tool_result as a new segment missing thinking (#9689). Only
+// DeepSeek's own Anthropic API sets Request.serverBlocks, so other
+// upstreams never carry sealed non-thinking blocks and stay unchanged.
 func blocksCallsLast(blocks []aBlock) []aBlock {
 	var head, calls []aBlock
 	called, moved := false, false
@@ -1785,7 +1835,7 @@ func blocksCallsLast(blocks []aBlock) []aBlock {
 			calls = append(calls, b)
 		case !called:
 			head = append(head, b)
-		case b.Type == "thinking" || b.Type == "redacted_thinking":
+		case b.Type == "thinking" || b.Type == "redacted_thinking" || len(b.sealed) > 0:
 			calls = append(calls, b)
 		default:
 			moved = true
