@@ -919,6 +919,31 @@ Codex's newest rollout's last line before magpie restarts Codex
 `TestSettleReadsKeepsWhatWasThere`, `TestSessionReadsRoutes`,
 `sessions-reads.test.cjs`.
 
+Kiro Crew's conversations ([`kirocrew.go`](../../internal/sessions/kirocrew.go))
+were checked against Kiro Crew 0.15.0 on macOS. Magpie reads
+`sessions/<id>.jsonl` under the [home used for its settings](../../internal/kirocrew/home.go)
+(`KIROCREW_HOME` or `~/.kiro/crew`). The `kirocrew` consent covers this
+store independently of the backend, including KAS. Only regular files
+with a Crew metadata header and persistent memory mode are listed. Missing
+and null modes mean legacy persistent. Incognito, temporary, unknown and
+malformed modes also block transcript reads, search and conversion through
+an older row. A rewrite may preserve both size and mtime, so discovery,
+summary and search use the file's change time or, while the clock can
+still repeat that stamp or when unavailable, a digest of the file.
+The conversation list skips files without a prompt or reply, even when
+already named. The title falls back to the first prompt, then the first
+reply for a session without a prompt. The transcript and search use
+user and assistant text, leaving out tools, instructions and status events.
+Crew escapes non-ASCII text in JSON, so a search with non-ASCII words
+matches decoded text without requiring those bytes in the file.
+Crew's files stay read only, with no in-place resume, deletion or calls
+reader. A conversation with a confirmed human prompt can be
+[copied to another agent](#carrying-a-session-on-in-another-agent).
+Crew credits are not token counts or a USD cost.
+Tests include `TestKiroCrewPrivacy`, `TestKiroCrewHumanTurns`,
+`TestKiroCrewPreservedMtime` and `TestKiroCrewCarry` in
+[`kirocrew_test.go`](../../internal/sessions/kirocrew_test.go).
+
 LiveAgent's sessions (#6741,
 [`liveagent.go`](../../internal/sessions/liveagent.go)) are K-brain's
 `<root>/sessions/<project>/<id>/session.jsonl` (older ones right under
@@ -1399,6 +1424,41 @@ for the line filter), `TestContainsFold`, `TestMayHoldSkipsAFileWithoutTheWords`
 `TestGatewayTitleAndSearch`, `TestSessionsSearch*`; browser
 `sessions-search.test.cjs`.
 
+With `only=typed` (on `/api/sessions/search` and `/api/sessions/said`) only
+what the user typed in each turn is searched (choco9527 on Discord: a team's
+12.7k gateway sessions all matched a word their system prompt, or the history
+sent again with every request, held). The page's search field has a menu
+button beside it whose "Only what I typed" turns it on; the choice is kept in
+`localStorage` (`magpie.sessionsOwnWords`) and the button is marked while it
+is on. In a native file it is the user messages' text parts and the commands
+they ran (`<command-name>` as `/name args`), each read as routing reads the
+user's words (`sessions.UserWords`, set to the gateway's `userWords`: system
+reminders, `<environment_context>` and other text the agent puts in are
+dropped), and not Claude Code's compaction summary or a command's output
+(`notTyped`). In a gateway session every turn recorded in the days kept is
+read, not only the ones the transcript shows, and of each turn only its own
+request's trailing user text (`gatewayAsked`; a WorkBuddy or Cursor block's
+`<user_query>` apart from its context): never the history before it, a tool's
+result that carries a turn on, system or developer messages, tools or a
+reply. A turn the agent made for itself is skipped by its
+`sessions.GatewayTurn.Kind`, which the gateway records
+(`conversationKind`): Codex's `X-Openai-Subagent` calls (title, guardian,
+memories, compaction), a compaction, Claude Code's auto mode check and
+AgentSummary, a Claude Code subagent's turn (`X-Claude-Code-Agent-Id`, kind
+`subagent`) and a Claude Code call with no tools and a small `max_tokens` (a
+title or suggestion, under any key: `claudeCodeAsks`). A turn recorded before
+turns had a Kind is judged by its content (`sessions.GatewayAside`,
+`asideTurn`): a compaction, auto mode or AgentSummary, and a Claude Code turn
+with no tools. An old record's Codex title and guardian calls and Claude Code
+subagent turns can't be told apart, and are searched as the user's. A word
+only in history whose own turn wasn't recorded isn't found.
+Implementation: [`internal/sessions/search_typed.go`](../../internal/sessions/search_typed.go),
+[`internal/gateway/conversation_kind.go`](../../internal/gateway/conversation_kind.go).
+Verification: `TestTypedSearchFindsOnlyWhatTheUserTyped` (Claude Messages,
+Codex Responses, Gemini, OpenAI Chat and legacy turns),
+`TestSearchSessionTypedFindsOnlyTheUsersWords`, `TestGatewayTypedIsTheTurnsOwnAsk`;
+browser `sessions-search-typed.test.cjs`.
+
 ### What was said in every agent's sessions
 
 The same search over every agent at once (cryingLiu on X) can't read the
@@ -1505,9 +1565,10 @@ and `TestGatewayConversationClientRequestPrefixedSession` for the two rules abov
 A session row's Continue in (`carryPick` in the Sessions plugin's
 `client.js`) lists the other agents that can go on from it, from
 `Session.Carry` (`carries` in
-[`internal/sessions/carry.go`](../../internal/sessions/carry.go)). Nothing is
-offered for a read-only or WSL session, or one with no file or folder. There
-are two kinds:
+[`internal/sessions/carry.go`](../../internal/sessions/carry.go)). Sessions
+in WSL and sessions without a local file have no carry. Kiro Crew is the
+only read-only source and the only one that can ask for a missing project.
+Other sessions need a folder. There are two kinds:
 
 - **From the file as it is.** oh-my-pi forks a Pi session: `Carry.Command`
   is `omp --fork <file>` run in the session's folder (#845). A Claude Code
@@ -1555,6 +1616,21 @@ are two kinds:
   a **new** session in the target's own store and returns `{agent, id,
   command}`, the target's resume line. The page copies it, or with `open`
   (macOS app only) opens it in the session terminal.
+
+For **Kiro Crew**, Continue in offers Codex, Claude Code and Pi for a
+conversation with at least one prompt marked `meta.human: true`.
+The preview still shows unmarked questions from older files. Scheduled
+jobs can use the same role, so only confirmed human turns and their
+replies go to the new agent. A relay, a retracted steer or an unmarked
+user row ends the preceding turn. Tools, injected context, status
+messages and attachments stay behind. Reading the list creates no files
+in the target. The desktop asks for a local project when the executor is
+remote (even for a matching local path) or the folder is missing or
+unavailable. Cancel returns `{canceled: true}` and leaves the clipboard
+and terminal alone. After a pick the server checks consent, the current
+header and the presence of human turns again. The chosen
+folder applies only to the copy. See `TestKiroCrewCarryAPI` in
+[`sessions_kirocrew_test.go`](../../internal/gui/sessions_kirocrew_test.go).
 
 What a conversion carries:
 
@@ -1647,9 +1723,11 @@ What it writes:
 
 The source file is only read. The new file is written to a temp file
 beside it, synced and renamed, and is never written over an existing path.
-`CarryOver` keeps the result per source path, target, size and mtime while
-the new file exists, so asking twice for an unchanged session gives the
-same one.
+`CarryOver` keeps the result in memory per source path, target, size and
+mtime. Crew uses the destination project and a SHA-256 digest of the
+complete message rows read on each click in place of size and mtime.
+While the new file exists, asking twice for an unchanged session in
+the same project gives the same one.
 
 Not converted: Kimi, Cursor and the other agents, and sessions in WSL. Grok Build's sessions still have no transcript (`TranscriptOf`).
 
@@ -1737,17 +1815,32 @@ them (`TestTraceNamesCallerKey`, `routing-by-key.test.cjs`).
 `TestHeldKeyToldNoAccounts` covers every one of these from loopback and
 the LAN, for a key held each of the three ways and one held to nothing.
 A held key whose owner set `access.Key.Quotas` (#2216) is told the four
-quota routes through `scopeQuotas` (`quotas_scope.go`) instead: cards of
-providers whose every catalog model `modelAllowed` lets it use, and of
-those only accounts `AllowsAccount` lets it use, matched by the card's
-`User` against `AccountIDs` (a name two accounts share must be allowed
-both; a card no account is known by, only where the list names none of
-the provider's). Remote cards (`From`) are never told. A refresh of a
-card outside the scope is refused, one naming none reads the scope's
-cards only, and a scope with no card answers the cards routes as held.
-`TestHeldKeyToldItsOwnQuotas` covers each route for a provider-wide key,
-a key with some of a provider's models, an account-held key, a provider's
-only key, and a key told nothing, each red when its check is removed.
+quota routes, the accounts list and a pin's 404 through `scopeQuotas`
+(`quotas_scope.go`) instead: cards of providers with a catalog model
+`modelAllowed` lets it use, or a member of a routing group `groupAllowed`
+lets it use, so a provider ticked "Only through routing groups", which
+is in the catalog through its groups alone, is told too (huige545 on X),
+as is a key held to one model (Yi_timeL on X; the rule was every model
+of the provider, direct entries only). For a provider whose every
+model it may use, every account; for one it may use some models of, an
+account only when it serves one of them (`AccountServes`) on the
+accounts the group it is reached through is held to (`Group.Accounts`,
+`Member.Account`, `memberAccounts`). Of those, only accounts
+`AllowsAccount` lets it use, matched by the card's `User` against
+`AccountIDs` (a name two accounts share must be allowed both; a card no
+account is known by, only where the list names none of the provider's
+and the key may use every model, or one on every account). Remote cards
+(`From`) are never told. A refresh of a card outside the scope is
+refused, one naming none reads the scope's cards only, and a scope with
+no card answers the cards routes as held. `TestHeldKeyToldItsOwnQuotas`
+covers each route for a provider-wide key, a key with some of a
+provider's models, an account-held key, a provider's only key, and a key
+told nothing; `TestKeyHeldToSomeModelsToldTheirQuotas` a key held to one
+model, to one an account doesn't serve, to another provider's, to a
+group held to an account, and to a model with its own account list;
+`TestHeldKeyQuotasForUnlistedProviderInRoutingGroup` a provider reached
+through groups alone, with an account left out and a group bound to
+another key.
 
 ### Bandwidth
 
@@ -2389,7 +2482,8 @@ for: `provider_test`, `api_detect` or `model_list`
   all leaves them out.
 - **A model list answered is no row:** magpie fetches lists by itself
   (start-up's `FetchNew`, the panel's and the Providers page's, and
-  `KeepListsFresh`, which asks a Remote magpie every 10 minutes, and
+  `KeepListsFresh`, which asks a Remote magpie every 10 minutes and
+  any other fetched list every 6 hours, and
   `KeepRemoteListsFollowed`, as soon as its list changes there), so a
   `model_list` row with a 2xx/3xx status and no error is neither written
   (`usage`'s `probelog.Sink`) nor read back from an older log
