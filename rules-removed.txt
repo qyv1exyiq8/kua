@@ -1,11 +1,4 @@
-appleinsider.com,dappradar.com,euroweeklynews.com,metro.co.uk,tld-list.com,twitch-tools.rootonline.de,videocardz.com,wccftech.com##[rel*="sponsored"]
-instacart.*##li[data-index]:has(> div[data-item-card] pv-tag)
-m.youtube.com##ytm-rich-item-renderer > ad-slot-renderer
-nightlight.gg##._adContainer_jdmri_296
-pinterest.com##[role="listitem"]:has(.box_k.marginBottom50_1u > .xsDisplayFlex_k + .xsDisplayFlex_k):not(:has([href*="/pin/"]))
-pinterest.com##[role="listitem"]:has([class="box_k"] + [class="box_k marginTop100_1u"]):not(:has([href*="/pin/"]))
-||click.mz.simba.taobao.com^
-||click.tz.simba.taobao.com^
-||jssdk.lihitulagawenu.com^
-||mclick.simba.taobao.com^
-||yinghua8.*/bar/
+||jssdk.fogavokygysypa.com^
+||lklfwu-inapps.appsflyersdk.com^
+||stuff.co.nz/static/adnostic/
+||stuff.co.nz/static/stuff-adfliction/
