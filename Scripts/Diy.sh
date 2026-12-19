@@ -142,33 +142,6 @@ ADG_VERSION="v0.107.78";ADG_URL="https://github.com/AdguardTeam/AdGuardHome/rele
 # 内置X86-clash内核
 OC_URL="https://raw.githubusercontent.com/vernesong/OpenClash/core/master/meta/clash-linux-${OC_ARCH}.tar.gz";mkdir -p files/etc/openclash/core;wget -qO- $OC_URL|tar xOvz>files/etc/openclash/core/clash_meta;chmod +x files/etc/openclash/core/clash*
 
-# 内置 Open-Box：上游 liandu2024/Open-Box 只有预编译发布包（无源码 / 无 Makefile，不能当源码包编译），
-# 取官方 release 的 linux-x64 包，按官方 install.sh 的落盘布局解包进固件（/opt/open-box + initd + LuCI 菜单）。
-# 升级只改 OB_TAG。任何一步失败都直接让构建失败，绝不把半截包打进固件。
-OB_TAG="v0.1.520"
-OB_FILE="open-box-linux-x64.tar.gz"
-OB_DIR="files/opt/open-box"
-OB_URL="https://github.com/liandu2024/Open-Box/releases/download/${OB_TAG}"
-rm -rf /tmp/open-box "${OB_DIR}"
-mkdir -p /tmp/open-box "${OB_DIR}"
-wget -q -T 60 -t 3 -O "/tmp/open-box/${OB_FILE}" "${OB_URL}/${OB_FILE}" || { echo "❌ 下载 Open-Box 安装包失败"; exit 1; }
-wget -q -T 60 -t 3 -O "/tmp/open-box/${OB_FILE}.sha256" "${OB_URL}/${OB_FILE}.sha256" || { echo "❌ 下载 Open-Box 校验文件失败"; exit 1; }
-( cd /tmp/open-box && sha256sum -c "${OB_FILE}.sha256" ) || { echo "❌ Open-Box 安装包 SHA256 校验失败"; exit 1; }
-tar -xzf "/tmp/open-box/${OB_FILE}" -C "${OB_DIR}" || { echo "❌ 解包 Open-Box 失败"; exit 1; }
-mkdir -p files/opt/open-box/data files/etc/init.d files/usr/bin files/www/luci-static/resources/view/openbox files/usr/share/luci/menu.d files/usr/share/rpcd/acl.d
-printf '3036\n' > files/opt/open-box/data/panel-port
-cp "${OB_DIR}/openwrt/initd/openbox" "${OB_DIR}/openwrt/initd/openbox-panel" files/etc/init.d/
-cp "${OB_DIR}/openwrt/luci/htdocs/luci-static/resources/view/openbox/main.js" files/www/luci-static/resources/view/openbox/
-cp "${OB_DIR}/openwrt/luci/root/usr/share/luci/menu.d/luci-app-openbox.json" files/usr/share/luci/menu.d/
-cp "${OB_DIR}/openwrt/luci/root/usr/share/rpcd/acl.d/luci-app-openbox.json" files/usr/share/rpcd/acl.d/
-chmod 0755 files/etc/init.d/openbox files/etc/init.d/openbox-panel "${OB_DIR}"/bin/* "${OB_DIR}/openwrt/bin/open-box"
-ln -sf /opt/open-box/openwrt/bin/open-box files/usr/bin/open-box
-rm -rf /tmp/open-box
-for OB_CHECK in files/opt/open-box/bin/openbox-panel files/etc/init.d/openbox files/etc/init.d/openbox-panel \
-    files/www/luci-static/resources/view/openbox/main.js files/usr/share/luci/menu.d/luci-app-openbox.json \
-    files/usr/share/rpcd/acl.d/luci-app-openbox.json; do
-    [ -s "$OB_CHECK" ] || { echo "❌ Open-Box 预置缺少 $OB_CHECK"; exit 1; }
-done
 # 默认主题钉死 argon：Design / bootstrap 都已在 Configs 里排除编译，这里再兜一层——
 # 上游主题的 uci-defaults（30_luci-theme-*）按字母序执行，只要 design 被人误装回去就会把 mediaurlbase 改成 design，
 # 而 zzz-theme-argon 排在 zzz-default-settings 之后最后执行，能把它覆写回 argon 并清掉 design 的残留键。
