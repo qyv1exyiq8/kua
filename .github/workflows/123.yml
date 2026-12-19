@@ -39,13 +39,6 @@ on:
         description: '开启缓存加速'
         default: 'true'
         type: boolean
-      ROUTER_MODE:
-        description: '路由模式（main=主路由拨号 / bypass=旁路由）'
-        default: 'main'
-        type: choice
-        options:
-          - 'main'
-          - 'bypass'
 
 run-name: "矩阵编译固件 - 多设备并行"
 
@@ -59,7 +52,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       OP_IP: ${{ steps.get_input.outputs.OP_IP }}
-      ROUTER_MODE: ${{ steps.get_input.outputs.ROUTER_MODE }}
       BUILTIN_CONFIG: ${{ steps.get_input.outputs.BUILTIN_CONFIG }}
       UPLOAD_RELEASES: ${{ steps.get_input.outputs.UPLOAD_RELEASES }}
     steps:
@@ -67,7 +59,6 @@ jobs:
         id: get_input
         run: |
           echo "OP_IP=${{ github.event.inputs.OP_IP || '192.168.9.1' }}" >> $GITHUB_OUTPUT
-          echo "ROUTER_MODE=${{ github.event.inputs.ROUTER_MODE || 'main' }}" >> $GITHUB_OUTPUT
           echo "BUILTIN_CONFIG=${{ github.event.inputs.BUILTIN_CONFIG || 'true' }}" >> $GITHUB_OUTPUT
           echo "UPLOAD_RELEASES=${{ github.event.inputs.UPLOAD_RELEASES || 'true' }}" >> $GITHUB_OUTPUT
 
@@ -139,8 +130,8 @@ jobs:
           echo "START_SECONDS=$(date --date="$START_TIME" +%s)" >> $GITHUB_ENV
           # 从前置Prepare读取输入参数
           echo "OP_IP=${{ matrix.build.op_ip || needs.Prepare.outputs.OP_IP }}" >> $GITHUB_ENV
-          # 矩阵里规定了 mode 就按矩阵走（一次运行同时出主/旁），否则回落到界面输入
-          ROUTER_MODE="${{ matrix.build.mode || needs.Prepare.outputs.ROUTER_MODE }}"
+          # 路由模式只由矩阵决定（一次运行同时出主/旁）；界面不再提供该开关
+          ROUTER_MODE="${{ matrix.build.mode || 'main' }}"
           echo "ROUTER_MODE=${ROUTER_MODE}" >> $GITHUB_ENV
           echo "BUILTIN_CONFIG=${{ needs.Prepare.outputs.BUILTIN_CONFIG }}" >> $GITHUB_ENV
           echo "UPLOAD_RELEASES=${{ needs.Prepare.outputs.UPLOAD_RELEASES }}" >> $GITHUB_ENV

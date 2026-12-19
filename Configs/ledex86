@@ -69,8 +69,8 @@ CONFIG_PACKAGE_ip-full=y
 # Turbo ACC 网络加速
 # CONFIG_PACKAGE_luci-app-turboacc is not set
 
-# 防火墙 (fw4 前端)
-# CONFIG_PACKAGE_luci-app-firewall is not set
+# 防火墙 (fw4 前端)：编入，界面可调端口转发 / 流量规则 / NAT
+CONFIG_PACKAGE_luci-app-firewall=y
 
 # 基础主题 bootstrap
 # CONFIG_PACKAGE_luci-theme-bootstrap is not set
