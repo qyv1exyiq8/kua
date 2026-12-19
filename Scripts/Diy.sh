@@ -26,9 +26,9 @@ git clone --depth=1 https://github.com/Openwrt-Passwall/openwrt-passwall-package
 rm -rf feeds/luci/applications/luci-app-passwall
 git clone --depth=1 https://github.com/Openwrt-Passwall/openwrt-passwall package/openwrt-passwall
 
-# 集客 AC 控制器
-rm -rf package/luci-app-gecoosac
-git clone --depth=1 https://github.com/laipeng668/luci-app-gecoosac package/luci-app-gecoosac
+# 集客 AC 控制器（当前没有配置选中，暂不拉取；需要时去掉行首的 #）
+# rm -rf package/luci-app-gecoosac
+# git clone --depth=1 https://github.com/laipeng668/luci-app-gecoosac package/luci-app-gecoosac
 
 # Harbor File
 rm -rf package/luci-app-harbor-file

@@ -454,7 +454,8 @@ jobs:
           }'
 
       - name: 📢 发送企业微信通知
-        if: always() && ((matrix.build.mode || 'main') == 'main' || steps.compile.outcome != 'success')
+        # 每个矩阵任务（主路由 / 旁路由）成功或失败都发一条通知，靠「固件类型」区分
+      if: always()
         run: |
           # 判断编译结果
           if [ "${{ steps.compile.outcome }}" == "success" ]; then
