@@ -85,6 +85,7 @@ jobs:
             source: coolsnowwolf/lede:master
             fw_tag: ledex86
             mode: main
+            op_ip: 192.168.9.1
             img_pattern: "*combined-efi.img.gz"
             target_arch: x86_64
             #checkout_commit: 179e17ece6d2445cc2a3fcdecf9bdd5d7d933f3f
@@ -94,6 +95,7 @@ jobs:
             source: coolsnowwolf/lede:master
             fw_tag: ledex86-bypass
             mode: bypass
+            op_ip: 192.168.9.253
             img_pattern: "*combined-efi.img.gz"
             target_arch: x86_64
           # # immortalwrt x86
@@ -136,7 +138,7 @@ jobs:
           START_TIME=`date +'%Y-%m-%d %H:%M:%S'`
           echo "START_SECONDS=$(date --date="$START_TIME" +%s)" >> $GITHUB_ENV
           # 从前置Prepare读取输入参数
-          echo "OP_IP=${{ needs.Prepare.outputs.OP_IP }}" >> $GITHUB_ENV
+          echo "OP_IP=${{ matrix.build.op_ip || needs.Prepare.outputs.OP_IP }}" >> $GITHUB_ENV
           # 矩阵里规定了 mode 就按矩阵走（一次运行同时出主/旁），否则回落到界面输入
           ROUTER_MODE="${{ matrix.build.mode || needs.Prepare.outputs.ROUTER_MODE }}"
           echo "ROUTER_MODE=${ROUTER_MODE}" >> $GITHUB_ENV
@@ -208,8 +210,10 @@ jobs:
         if: ${{ (github.event.inputs.Enable_cache || 'true') == 'true' }}
         uses: actions/cache@main
         with:
-          key: ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.WRT_HASH }}
-          restore-keys: ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+          key: ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.ROUTER_MODE }}-${{ env.WRT_HASH }}
+          restore-keys: |
+            ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.ROUTER_MODE }}
+            ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
           path: ./openwrt/.ccache
 
       - name: 🕒 缓存时间戳维护
@@ -413,6 +417,33 @@ jobs:
           gh release upload "$AUTOUPDATE_TAG" "$AUTOUPDATE_DIR/zzz_api" --clobber
           echo "✅ zzz_api 更新通道已发布: $AUTOUPDATE_TAG"
 
+      - name: 🩹 同步旧 OTA 通道（供已刷老固件过渡一次）
+        if: matrix.build.target_arch == 'x86_64' && (matrix.build.mode || 'main') == 'main' && env.UPLOAD_RELEASES == 'true' && steps.compile.outcome == 'success' && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LEGACY_TAG="Update-${REPO_NAME}"
+          if [ "$LEGACY_TAG" = "$AUTOUPDATE_TAG" ]; then
+            echo "旧通道与新通道同名，跳过"
+            exit 0
+          fi
+          LEGACY_NOTE="$(printf '### 通道已拆分\n- 本 tag 只用于已刷老固件的过渡升级，升级一次后固件自动改用 `%s`\n- 主路由通道：`Update-%s-main`\n- 旁路由通道：`Update-%s-bypass`\n' "$AUTOUPDATE_TAG" "$REPO_NAME" "$REPO_NAME")"
+          if gh release view "$LEGACY_TAG" >/dev/null 2>&1; then
+            gh release edit "$LEGACY_TAG" --title "OpenWrt AutoUpdate x86 (legacy -> ${AUTOUPDATE_EDITION})" --notes "$LEGACY_NOTE"
+            gh release view "$LEGACY_TAG" --json assets --jq '.assets[].name' | while read -r asset; do
+              case "$asset" in
+                *.img.gz) gh release delete-asset "$LEGACY_TAG" "$asset" --yes || true ;;
+              esac
+            done
+          else
+            gh release create "$LEGACY_TAG" --title "OpenWrt AutoUpdate x86 (legacy -> ${AUTOUPDATE_EDITION})" --notes "$LEGACY_NOTE"
+          fi
+          gh release upload "$LEGACY_TAG" "$AUTOUPDATE_DIR"/*.img.gz --clobber
+          gh release delete-asset "$LEGACY_TAG" zzz_api --yes >/dev/null 2>&1 || true
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$LEGACY_TAG" | python3 -m json.tool > "$AUTOUPDATE_DIR/zzz_api"
+          gh release upload "$LEGACY_TAG" "$AUTOUPDATE_DIR/zzz_api" --clobber
+          echo "旧 OTA 通道已同步: $LEGACY_TAG"
+
       - name: 🧹 再次磁盘清理
         if: ${{ (github.event.inputs.Enable_cache || 'true') == 'true' }}
         run: |
@@ -432,7 +463,7 @@ jobs:
           }'
 
       - name: 📢 发送企业微信通知
-        if: always() # 无论成功或失败都执行
+        if: always() && ((matrix.build.mode || 'main') == 'main' || steps.compile.outcome != 'success')
         run: |
           # 判断编译结果
           if [ "${{ steps.compile.outcome }}" == "success" ]; then

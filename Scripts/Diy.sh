@@ -438,16 +438,19 @@ Firmware_Diy_2() {
                 exit 1
                 ;;
         esac
-        if [[ -f files/etc/uci-defaults/91-network-mode ]]; then
-            sed -i "s/__ROUTE_MODE__/${ROUTE_MODE_RESOLVED}/" files/etc/uci-defaults/91-network-mode
-            if grep -q "__ROUTE_MODE__" files/etc/uci-defaults/91-network-mode; then
-                echo "::error::files/etc/uci-defaults/91-network-mode 中的 __ROUTE_MODE__ 未被替换"
-                exit 1
+        MODE_FILES="files/etc/uci-defaults/90-network-base files/etc/uci-defaults/91-network-mode"
+        for ND_MODE_FILE in ${MODE_FILES}; do
+            if [[ -f "${ND_MODE_FILE}" ]]; then
+                sed -i "s/__ROUTE_MODE__/${ROUTE_MODE_RESOLVED}/" "${ND_MODE_FILE}"
+                if grep -q "__ROUTE_MODE__" "${ND_MODE_FILE}"; then
+                    echo "::error::${ND_MODE_FILE} 中的 __ROUTE_MODE__ 未被替换"
+                    exit 1
+                fi
+            else
+                echo "::warning::未找到 ${ND_MODE_FILE}"
             fi
-            echo "路由角色已写入 91-network-mode: ${ROUTE_MODE_RESOLVED}"
-        else
-            echo "::warning::未找到 files/etc/uci-defaults/91-network-mode，网络角色未固定"
-        fi
+        done
+        echo "路由角色已写入 90/91（含 LAN 地址）: ${ROUTE_MODE_RESOLVED}"
         for NDF in files/etc/uci-defaults/90-network-base files/etc/uci-defaults/91-network-mode; do
             [[ -f "${NDF}" ]] && chmod 0755 "${NDF}"
         done
