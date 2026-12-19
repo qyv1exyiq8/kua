@@ -15,13 +15,6 @@ on:
     - cron: '0 7 28 * *'
   workflow_dispatch:
     inputs:
-      OP_IP:
-        description: '静态IP地址'
-        default: '192.168.9.1'
-        type: choice
-        options:
-          - '192.168.9.1'
-          - '192.168.9.253'
       BUILTIN_CONFIG:
         description: '内置配置文件'
         default: 'true'
@@ -51,14 +44,12 @@ jobs:
   Prepare:
     runs-on: ubuntu-latest
     outputs:
-      OP_IP: ${{ steps.get_input.outputs.OP_IP }}
       BUILTIN_CONFIG: ${{ steps.get_input.outputs.BUILTIN_CONFIG }}
       UPLOAD_RELEASES: ${{ steps.get_input.outputs.UPLOAD_RELEASES }}
     steps:
       - name: 📥 读取用户输入参数
         id: get_input
         run: |
-          echo "OP_IP=${{ github.event.inputs.OP_IP || '192.168.9.1' }}" >> $GITHUB_OUTPUT
           echo "BUILTIN_CONFIG=${{ github.event.inputs.BUILTIN_CONFIG || 'true' }}" >> $GITHUB_OUTPUT
           echo "UPLOAD_RELEASES=${{ github.event.inputs.UPLOAD_RELEASES || 'true' }}" >> $GITHUB_OUTPUT
 
@@ -129,7 +120,8 @@ jobs:
           START_TIME=`date +'%Y-%m-%d %H:%M:%S'`
           echo "START_SECONDS=$(date --date="$START_TIME" +%s)" >> $GITHUB_ENV
           # 从前置Prepare读取输入参数
-          echo "OP_IP=${{ matrix.build.op_ip || needs.Prepare.outputs.OP_IP }}" >> $GITHUB_ENV
+          # 地址由矩阵里的 op_ip 决定（主路由 .1 / 旁路由 .253），界面不再提供该选项
+          echo "OP_IP=${{ matrix.build.op_ip }}" >> $GITHUB_ENV
           # 路由模式只由矩阵决定（一次运行同时出主/旁）；界面不再提供该开关
           ROUTER_MODE="${{ matrix.build.mode || 'main' }}"
           echo "ROUTER_MODE=${ROUTER_MODE}" >> $GITHUB_ENV
