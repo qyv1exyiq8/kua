@@ -42,7 +42,7 @@ git clone --depth=1 https://github.com/vernesong/OpenClash  package/OpenClash
 rm -rf package/luci-app-run
 git clone --depth=1 https://github.com/wukongdaily/luci-app-run package/luci-app-run
 
-# luci-app-autoupdate 在线更新插件
+# luci-app-adguardhome / argon 主题：删掉 feeds 自带版本，换成下面拉取的版本
 rm -rf feeds/luci/themes/luci-theme-argon
 rm -rf feeds/luci/applications/luci-app-adguardhome
 
@@ -131,7 +131,7 @@ case "${target_arch}" in
         OC_ARCH="armv7"
         ;;
     *)
-        echo "❌ 不支持的架构: ${{ matrix.target_arch }}"
+        echo "❌ 不支持的架构: ${target_arch}"
         exit 1
         ;;
 esac
@@ -205,17 +205,24 @@ uci commit dropbear
 
 # 设置防火墙-旁路由模式
 uci set firewall.@defaults[0].synflood_protect='0' # 禁用 SYN-flood 防御
-uci set firewall.@defaults[0].fullcone='0' # 禁用 FullCone NAT
+# FullCone NAT 只在主路由的 WAN 区打开（旁路由不做 NAT）
 uci set firewall.@defaults[0].fullcone6='0' # 禁用 FullCone NAT6
-uci set firewall.@defaults[0].input='ACCEPT' # 入站数据接受
-uci set firewall.@defaults[0].forward='ACCEPT' # 转发数据接受
+if [ "${ROUTER_MODE:-main}" = "main" ]; then
+    uci set firewall.@zone[1].fullcone='1'
+    uci set firewall.@zone[1].fullcone6='0'
+else
+    uci set firewall.@defaults[0].fullcone='0' # 禁用 FullCone NAT
+fi
+uci set firewall.@defaults[0].input='REJECT' # 默认拒绝入站
+uci set firewall.@defaults[0].forward='REJECT' # 默认拒绝转发
 
 # /etc/config/firewall
 # LAN 区 masq 由 91-network-mode 按角色设置（主路由 WAN masq=1，旁路由全关）
 uci set firewall.@zone[0].input='ACCEPT' # 防火墙输入数据
 uci set firewall.@zone[0].forward='ACCEPT' # 防火墙转发数据
-uci set firewall.@zone[1].input='ACCEPT' # 防火墙输入数据
-uci set firewall.@zone[1].forward='ACCEPT' # 防火墙转发数据
+# WAN(@zone[1]) 是公网口：入站/转发一律拒绝，需要放行的在流量规则里单独开
+uci set firewall.@zone[1].input='REJECT'
+uci set firewall.@zone[1].forward='REJECT'
 uci commit firewall
 
 grep -q 'openwrt_menu_zh' /etc/profile || echo '[ -x /usr/bin/openwrt_menu_zh.sh ] && [ -t 0 ] && /usr/bin/openwrt_menu_zh.sh' >> /etc/profile
@@ -253,17 +260,24 @@ uci commit dropbear
 
 # 设置防火墙-旁路由模式
 uci set firewall.@defaults[0].synflood_protect='0' # 禁用 SYN-flood 防御
-uci set firewall.@defaults[0].fullcone='0' # 禁用 FullCone NAT
+# FullCone NAT 只在主路由的 WAN 区打开（旁路由不做 NAT）
 uci set firewall.@defaults[0].fullcone6='0' # 禁用 FullCone NAT6
-uci set firewall.@defaults[0].input='ACCEPT' # 入站数据接受
-uci set firewall.@defaults[0].forward='ACCEPT' # 转发数据接受
+if [ "${ROUTER_MODE:-main}" = "main" ]; then
+    uci set firewall.@zone[1].fullcone='1'
+    uci set firewall.@zone[1].fullcone6='0'
+else
+    uci set firewall.@defaults[0].fullcone='0' # 禁用 FullCone NAT
+fi
+uci set firewall.@defaults[0].input='REJECT' # 默认拒绝入站
+uci set firewall.@defaults[0].forward='REJECT' # 默认拒绝转发
 
 # /etc/config/firewall
 # LAN 区 masq 由 91-network-mode 按角色设置（主路由 WAN masq=1，旁路由全关）
 uci set firewall.@zone[0].input='ACCEPT' # 防火墙输入数据
 uci set firewall.@zone[0].forward='ACCEPT' # 防火墙转发数据
-uci set firewall.@zone[1].input='ACCEPT' # 防火墙输入数据
-uci set firewall.@zone[1].forward='ACCEPT' # 防火墙转发数据
+# WAN(@zone[1]) 是公网口：入站/转发一律拒绝，需要放行的在流量规则里单独开
+uci set firewall.@zone[1].input='REJECT'
+uci set firewall.@zone[1].forward='REJECT'
 uci set firewall.cfg01e63d.tcpcca='bbr'
 uci commit firewall
 
@@ -302,7 +316,8 @@ Firmware_Diy_1() {
         DEVICE_SUBTARGET="$(awk -F '[=_]' '/^CONFIG_TARGET_[^_]+_[^_]+=y/ {print $4; exit}' .config)"
         echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
         echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
-        # 设置密码为空（安装固件时无需密码登陆，然后自己修改想要的密码）
+        # 这里把 lede 默认密码那一行注释掉，不再由 zzz-default-settings 改密码；
+        # root 密码由 BUILTIN_CONFIG/lede/files/etc/shadow 固定（sha256crypt，files/ 优先级高于包内文件），刷好即生效。
         sed -i 's@.*CYXluq4wUazHjmCDBCqXF*@#&@g' package/lean/default-settings/files/zzz-default-settings
         # 2. 写入环境变量并输出内核信息
         echo " 当前源码: LEDE"

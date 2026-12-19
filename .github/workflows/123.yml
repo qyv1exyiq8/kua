@@ -201,10 +201,10 @@ jobs:
         if: ${{ (github.event.inputs.Enable_cache || 'true') == 'true' }}
         uses: actions/cache@main
         with:
-          key: ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.ROUTER_MODE }}-${{ env.WRT_HASH }}
+          # 缓存标识不带路由模式：主路由 / 旁路由源码和软件包相同，.ccache 可以共用
+          key: ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.WRT_HASH }}
           restore-keys: |
-            ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-${{ env.ROUTER_MODE }}
-            ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+            ${{ env.REPO_NAME }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-
           path: ./openwrt/.ccache
 
       - name: 🕒 缓存时间戳维护
