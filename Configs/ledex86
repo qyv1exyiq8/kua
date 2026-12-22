@@ -17,8 +17,8 @@ CONFIG_PACKAGE_luci-app-harbor-file=y
 CONFIG_PACKAGE_luci-app-ttyd=y
 CONFIG_PACKAGE_luci-app-adguardhome=y
 CONFIG_PACKAGE_luci-app-openclash=y
-CONFIG_PACKAGE_luci-app-passwall=y
-CONFIG_PACKAGE_luci-app-passwall2=y
+#CONFIG_PACKAGE_luci-app-passwall=y
+#CONFIG_PACKAGE_luci-app-passwall2=y
 
 # 网络存储: 磁盘阵列 / S.M.A.R.T.
 # CONFIG_PACKAGE_luci-app-diskman is not set
