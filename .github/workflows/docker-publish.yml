@@ -87,7 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           ver="${{ steps.target.outputs.version }}"
-          name="open-box-docker-${ver}-linux-x64.tar.gz"
+          name="open-box-v${ver}-docker-linux-x64.tar.gz"
           url=$(curl -fsSL -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${REPO}/releases/tags/v${ver}" \
             | jq -r --arg n "$name" '.assets[] | select(.name == $n) | .browser_download_url')
@@ -104,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           ver="${{ steps.target.outputs.version }}"
-          asset="open-box-docker-${ver}-linux-x64.tar.gz"
+          asset="open-box-v${ver}-docker-linux-x64.tar.gz"
           curl -fsSL --retry 3 -o "$asset" "${{ steps.asset.outputs.url }}"
           curl -fsSL --retry 3 -o "$asset.sha256" \
             "https://github.com/${REPO}/releases/download/v${ver}/${asset}.sha256"
@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euo pipefail
           ver="${{ steps.target.outputs.version }}"
-          asset="open-box-docker-${ver}-linux-x64.tar.gz"
+          asset="open-box-v${ver}-docker-linux-x64.tar.gz"
           docker load -i "$asset"
           src=$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^open-box:' | head -n 1)
           if [ -z "$src" ]; then
