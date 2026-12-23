@@ -387,7 +387,9 @@ jobs:
         run: |
           update_notes="$(printf '### 编译信息\n- 固件类型：%s\n- 总耗时：%s\n- 内核版本：**%s**\n### LuCI插件清单\n`%s`\n' "$AUTOUPDATE_EDITION" "$BUILD_TIME" "$VERSION_KERNEL" "$WRT_LIST")"
           if gh release view "$AUTOUPDATE_TAG" >/dev/null 2>&1; then
-            gh release edit "$AUTOUPDATE_TAG" --title "OpenWrt AutoUpdate x86 (${AUTOUPDATE_EDITION})" --notes "$update_notes"
+            # --draft=false：历史版本可能以草稿创建/残留草稿状态，草稿对匿名 API 与下载链接一律 404，
+            # 路由器在线更新会报"获取API数据失败"。每次 edit 强制转正。
+            gh release edit "$AUTOUPDATE_TAG" --draft=false --title "OpenWrt AutoUpdate x86 (${AUTOUPDATE_EDITION})" --notes "$update_notes"
             # 删除旧固件资产（文件名含时间戳，每次不同，必须先删再传，否则会累积）
             echo "清理旧固件资产..."
             gh release view "$AUTOUPDATE_TAG" --json assets --jq '.assets[].name' | while read -r asset; do
@@ -399,7 +401,10 @@ jobs:
               esac
             done
           else
+            # create 后立即转正：新版 gh 在 Actions 环境下 create 默认进草稿（历史行为差异源），
+            # 不加 --verify-tag 是因为 tag 由本步之前的语义保证存在或由 create 创建
             gh release create "$AUTOUPDATE_TAG" --title "OpenWrt AutoUpdate x86 (${AUTOUPDATE_EDITION})" --notes "$update_notes"
+            gh release edit "$AUTOUPDATE_TAG" --draft=false
           fi
           rm -f "$AUTOUPDATE_DIR/zzz_api"
           gh release upload "$AUTOUPDATE_TAG" "$AUTOUPDATE_DIR"/* --clobber
