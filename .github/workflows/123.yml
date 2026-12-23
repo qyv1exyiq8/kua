@@ -499,6 +499,7 @@ jobs:
           # ---------- 4. 用 Python 构造 JSON（避免错误摘要中的引号/反斜杠破坏格式） ----------
           export WX_STATUS="$STATUS" WX_COLOR="$COLOR" WX_DETAIL="$DETAIL" \
                  WX_FIRMWARE="${{ env.FIRMWARE_TAG }}" \
+                 WX_ROLE="${ROUTER_MODE:-main}" \
                  WX_BUILD_TIME="$BUILD_TIME" \
                  WX_BRANCH="${{ github.ref_name }}" \
                  WX_COMMIT="${COMMIT_SHA:0:7}" \
@@ -513,18 +514,22 @@ jobs:
           python3 - <<'PY' > /tmp/wx_payload.json
           import json, os
           e = os.environ
+          role_map = {"main": "主路由", "bypass": "旁路由"}
+          branch_map = {"master": "主分支", "main": "主分支"}
+          role = role_map.get(e.get("WX_ROLE", "").strip(), "旁路由" if "bypass" in e.get("WX_FIRMWARE", "").lower() else "主路由")
+          branch = branch_map.get(e.get("WX_BRANCH", "").strip(), e.get("WX_BRANCH", ""))
           lines = [
               "### OpenWrt 编译通知",
               f'> **状态：** <font color="{e["WX_COLOR"]}">{e["WX_STATUS"]}</font>',
-              f'> **固件类型：** {e["WX_FIRMWARE"]}',
+              f'> **固件类型：** {role}',
               f'> **编译耗时：** {e["WX_BUILD_TIME"]}',
-              f'> **触发分支：** {e["WX_BRANCH"]}（`{e["WX_COMMIT"]}`，第 {e["WX_ATTEMPT"]} 次尝试）',
+              f'> **触发分支：** {branch}（`{e["WX_COMMIT"]}`，第 {e["WX_ATTEMPT"]} 次尝试）',
               f'> **编译时间：** {e["WX_TIME"]}',
           ]
           if e.get("WX_KERNEL"):
               lines.append(f'> **内核版本：** {e["WX_KERNEL"]}')
           if e.get("WX_CHANNEL"):
-              lines.append(f'> **更新通道：** `{e["WX_CHANNEL"]}`')
+              lines.append(f'> **更新通道：** {role}固件更新通道')
           if e.get("WX_FAIL_STEP"):
               lines.append(f'> **失败步骤：** {e["WX_FAIL_STEP"]}')
           if e.get("WX_ERR"):
