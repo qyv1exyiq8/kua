@@ -1,0 +1,42 @@
+name: 失败自动重试一次
+
+# 监听主编译工作流完成事件；首次失败时自动重跑一次，应对 git.kernel.org 等偶发 403 / 网络抖动
+on:
+  workflow_run:
+    workflows: ["Build OpenWrt Matrix"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: auto-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry-once:
+    # conclusion == failure 且为第 1 次尝试才重跑；run_attempt >= 2 不再触发，避免无限重试
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 2
+    runs-on: ubuntu-latest
+    steps:
+      - name: 重跑失败的 Build OpenWrt Matrix（仅一次）
+        env:
+          # workflow_run 触发的 GITHUB_TOKEN 常为只读，优先使用该仓库已有的 PAT
+          GH_TOKEN: ${{ secrets.PERSONAL_ACCESS_TOKEN || secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          echo "::notice::检测到主工作流失败，触发自动重试一次"
+          echo "  run_id     = ${RUN_ID}"
+          echo "  repo       = ${REPO}"
+          echo "  attempt    = ${ATTEMPT}"
+          echo "  conclusion = ${CONCLUSION}"
+          echo "  head_sha   = ${HEAD_SHA}"
+          gh run rerun "${RUN_ID}" --repo "${REPO}"
+          echo "::notice::已提交重跑请求（run_attempt 将变为 2；再次失败不再自动重试）"
