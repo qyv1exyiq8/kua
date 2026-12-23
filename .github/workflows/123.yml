@@ -434,39 +434,111 @@ jobs:
       - name: 📢 发送企业微信通知
         # 每个矩阵任务（主路由 / 旁路由）成功或失败都发一条通知，靠「固件类型」区分
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+          JOB_NAME: 编译 ${{ matrix.build.name }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -z "${WEIXIN_WEBHOOK:-}" ]; then
             echo "未配置 WEIXIN_WEBHOOK，跳过企业微信通知。"
             exit 0
           fi
-          # 判断构建结果：编译失败 / 全部成功 / 编译成功但后续打包或发布失败
-          if [ "${{ steps.compile.outcome }}" != "success" ]; then
+
+          # ---------- 1. 判定状态与颜色（企业微信 markdown 仅支持 info / comment / warning） ----------
+          COMPILE_OUTCOME="${{ steps.compile.outcome }}"
+          JOB_STATUS="${{ job.status }}"
+          if [ "$JOB_STATUS" = "cancelled" ]; then
+            STATUS="⏹️ 任务已取消"
+            COLOR="comment"
+            DETAIL="任务被手动取消，或同一矩阵的其他任务失败触发取消。"
+          elif [ -n "$COMPILE_OUTCOME" ] && [ "$COMPILE_OUTCOME" != "success" ]; then
             STATUS="❌ 编译失败"
             COLOR="warning"
-            MSG="请检查 Actions 日志以排查错误。"
-          elif [ "${{ job.status }}" == "success" ]; then
+            DETAIL="OpenWrt 源码编译未通过，详见下方失败步骤与错误摘要。"
+          elif [ "$JOB_STATUS" = "success" ]; then
             STATUS="✅ 编译成功"
             COLOR="info"
-            MSG="固件已打包并上传至 Release。"
+            DETAIL="固件已打包并发布到 Release / 更新通道。"
           else
             STATUS="⚠️ 编译成功，但打包或发布失败"
             COLOR="warning"
-            MSG="编译已通过，但后续打包或发布步骤失败，请检查 Actions 日志。"
+            DETAIL="编译已通过，但后续打包或发布步骤失败，请检查 Actions 日志。"
           fi
-          # 编译失败时耗时未生成
-          BUILD_TIME="${BUILD_TIME:-未完成（编译未结束或无耗时记录）}"
-          # 构造消息内容 (Markdown格式)
-          PAYLOAD=$(cat <<EOF
-          {
-            "msgtype": "markdown",
-            "markdown": {
-              "content": "### OpenWrt 编译通知\n> **状态：** <font color=\"$COLOR\">$STATUS</font>\n> **固件类型：** ${{ env.FIRMWARE_TAG }}\n> **编译耗时：** $BUILD_TIME\n> **触发分支：** ${{ github.ref_name }}\n> **编译时间：** ${{ env.FILE_TIME1 }}\n\n$MSG\n[点击查看编译日志](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
-            }
-          }
-          EOF
-          )
+
+          # ---------- 2. 编译耗时（失败中断时按当前时间估算） ----------
+          if [ -z "${BUILD_TIME:-}" ] && [ -n "${START_SECONDS:-}" ]; then
+            DUR=$(( $(date +%s) - START_SECONDS ))
+            BUILD_TIME="$(( DUR / 3600 ))时$(( (DUR % 3600) / 60 ))分$(( DUR % 60 ))秒（中断前）"
+          fi
+          BUILD_TIME="${BUILD_TIME:-未记录}"
+
+          # ---------- 3. 失败时通过 API 提取失败步骤名与关键错误行（API 不可用则静默降级） ----------
+          FAIL_STEP=""
+          ERR_SNIPPET=""
+          LOG_URL="$RUN_URL"
+          if [ "$JOB_STATUS" != "success" ] && [ "$JOB_STATUS" != "cancelled" ]; then
+            JOB_ID="$(gh api "repos/${GH_REPO}/actions/runs/${GH_RUN_ID}/jobs?per_page=100" 2>/dev/null \
+              | jq -r --arg n "$JOB_NAME" '.jobs[] | select(.name == $n) | .id' 2>/dev/null | head -n1 || true)"
+            if [ -n "${JOB_ID:-}" ]; then
+              LOG_URL="${RUN_URL}/job/${JOB_ID}"
+              FAIL_STEP="$(gh api "repos/${GH_REPO}/actions/jobs/${JOB_ID}" 2>/dev/null \
+                | jq -r '[.steps[] | select(.conclusion == "failure") | .name] | join("、")' 2>/dev/null || true)"
+              if LOG_TEXT="$(gh api "repos/${GH_REPO}/actions/jobs/${JOB_ID}/logs" 2>/dev/null)"; then
+                ERR_SNIPPET="$(printf '%s\n' "$LOG_TEXT" \
+                  | grep -E 'ERROR:|error:|\*\*\*|Error [0-9]+|curl: \(22\)|No more mirrors|::error::' \
+                  | tail -n 4 \
+                  | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //' || true)"
+              fi
+            fi
+          fi
+
+          # ---------- 4. 用 Python 构造 JSON（避免错误摘要中的引号/反斜杠破坏格式） ----------
+          export WX_STATUS="$STATUS" WX_COLOR="$COLOR" WX_DETAIL="$DETAIL" \
+                 WX_FIRMWARE="${{ env.FIRMWARE_TAG }}" \
+                 WX_BUILD_TIME="$BUILD_TIME" \
+                 WX_BRANCH="${{ github.ref_name }}" \
+                 WX_COMMIT="${COMMIT_SHA:0:7}" \
+                 WX_ATTEMPT="$RUN_ATTEMPT" \
+                 WX_TIME="${{ env.FILE_TIME1 }}" \
+                 WX_KERNEL="${VERSION_KERNEL:-}" \
+                 WX_CHANNEL="${AUTOUPDATE_TAG:-}" \
+                 WX_FAIL_STEP="$FAIL_STEP" \
+                 WX_ERR="$ERR_SNIPPET" \
+                 WX_URL="$LOG_URL"
+
+          python3 - <<'PY' > /tmp/wx_payload.json
+          import json, os
+          e = os.environ
+          lines = [
+              "### OpenWrt 编译通知",
+              f'> **状态：** <font color="{e["WX_COLOR"]}">{e["WX_STATUS"]}</font>',
+              f'> **固件类型：** {e["WX_FIRMWARE"]}',
+              f'> **编译耗时：** {e["WX_BUILD_TIME"]}',
+              f'> **触发分支：** {e["WX_BRANCH"]}（`{e["WX_COMMIT"]}`，第 {e["WX_ATTEMPT"]} 次尝试）',
+              f'> **编译时间：** {e["WX_TIME"]}',
+          ]
+          if e.get("WX_KERNEL"):
+              lines.append(f'> **内核版本：** {e["WX_KERNEL"]}')
+          if e.get("WX_CHANNEL"):
+              lines.append(f'> **更新通道：** `{e["WX_CHANNEL"]}`')
+          if e.get("WX_FAIL_STEP"):
+              lines.append(f'> **失败步骤：** {e["WX_FAIL_STEP"]}')
+          if e.get("WX_ERR"):
+              lines.append('> **错误摘要：**')
+              for ln in e["WX_ERR"].splitlines():
+                  lines.append(f'> `{ln[:160]}`')
+          lines.append('')
+          lines.append(e["WX_DETAIL"])
+          lines.append(f'[查看编译日志]({e["WX_URL"]})')
+          print(json.dumps({"msgtype": "markdown", "markdown": {"content": "\n".join(lines)}}, ensure_ascii=False))
+          PY
+
           # 发送 POST 请求到企业微信机器人（失败只提示，不把已完成的构建标记为失败）
-          if RESPONSE="$(curl -sS -f -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEIXIN_WEBHOOK")"; then
+          if RESPONSE="$(curl -sS -f -H "Content-Type: application/json" -X POST -d @/tmp/wx_payload.json "$WEIXIN_WEBHOOK")"; then
             echo "企业微信响应: ${RESPONSE}"
             ERRCODE="$(printf '%s' "$RESPONSE" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("errcode", -1))' 2>/dev/null || echo -1)"
             if [ "${ERRCODE}" != "0" ]; then
