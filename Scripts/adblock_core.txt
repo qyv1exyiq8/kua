@@ -1,0 +1,23 @@
+! 红果免费短剧
+||ad.zijieapi.com^
+||ads.zijieapi.com^
+||ads3-normal.zijieapi.com^
+||ads3-normal-lf.zijieapi.com^
+||ads3-normal-hl.zijieapi.com^
+||ads3-normal-lq.zijieapi.com^
+||ads5-normal.zijieapi.com^
+||ads5-normal-lf.zijieapi.com^
+||ads5-normal-hl.zijieapi.com^
+||ads5-normal-lq.zijieapi.com^
+||oceanengine.com^
+||pangolin-sdk-toutiao.com^
+||pangolin-sdk-toutiao-b.com^
+||pangle.io^
+
+! YouTube 广告域名 — com.google.android.youtube 21.51.370 (1561325216)
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||imasdk.googleapis.com^
+||admob-gmats.uc.r.appspot.com^
+||mediation.goog^
